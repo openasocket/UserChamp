@@ -4,7 +4,7 @@ Implement the zero-dependency Node.js core libraries under `hooks/`: shared sess
 
 <!-- MAESTRO:MODEL tier="high" effort="high" reason="Phase 2 implements security-critical trust-boundary isolation, Luhn PCI/CUI/PHI censorship, exact 13-persona ensemble leader election, lock-free <4096B LF-only inbox writes, Compliance Compartment Wall enforcement, and the unified $CREW_CONFIG_DIR 3-Tier Memory & Anti-Memory-Poisoning Gate." -->
 
-- [ ] Implement `hooks/lib.js` and `hooks/ensemble.js` (zero external dependencies, Node `>=18`):
+- [x] Implement `hooks/lib.js` and `hooks/ensemble.js` (zero external dependencies, Node `>=18`):
   - `hooks/lib.js`:
     - `LEVELS = ['lite', 'full', 'paranoid']`, `DEFAULT_LEVEL = 'full'`, `PERSONAS = ['ray', 'rae']`, `DEFAULT_PERSONA = 'ray'`.
     - `normalizeLevel(value)` (accepts `ultra` -> `paranoid`, `off`, `lite`, `full`, `paranoid`), `normalizePersona(value)` (`ray` | `rescue-ray` -> `ray`; `rae` | `rescue-rae` -> `rae`), `personaLabel(persona)` (`Rescue Ray (UserChamp)` / `Rescue Rae (UserChamp)`).
@@ -18,6 +18,7 @@ Implement the zero-dependency Node.js core libraries under `hooks/`: shared sess
     - Defines `CREW_STORE_FILES` mapping all 13 IDs to `.<id>.json` (`.headhoncho.json` .. `.dealmaker.json`).
     - Implements `detectCrewEnsemble(selfId, cwd, env)` honoring `CREW_SOLO_PERSONA`, inspecting installed harnesses (Claude, Codex, Antigravity, Gemini, OpenCode, Grok) and repo-local Crew stores, electing a deterministic `leaderId` (first detected in `CREW_PIPELINE_ORDER`), and `formatEnsembleRules(rawRulesText, ensembleInfo)` adapting `End every reply with ...` cleanly to domain-routed Ensemble mode when 2+ Crew personas coexist (`[Crew Ensemble Active: ...]`).
   - Verify both modules load cleanly and `CREW_PIPELINE_ORDER` matches the exact 13-persona sequence via `node -e "const e=require('./hooks/ensemble'); require('./hooks/lib'); const exp=['headhoncho','rainmaker','propellerhead','neckbeard','hipster','edgelord','infrasmith','storyteller','cloutchaser','userchamp','redline','measureup','dealmaker']; if(JSON.stringify(e.CREW_PIPELINE_ORDER)!==JSON.stringify(exp)) process.exit(1); console.log('ENSEMBLE_OK', e.CREW_PIPELINE_ORDER.length);"`.
+  - _Completed:_ Implemented zero-dependency `hooks/lib.js` and `hooks/ensemble.js` with exact 13-persona `CREW_PIPELINE_ORDER`/`CREW_STORE_FILES`, deterministic ensemble leader election & footer adaptation, `$CREW_CONFIG_DIR` resolution, atomic hashed per-session level & guard stats persistence, bounded stdin I/O, and canonical `SKILL.md` rules loading (`ENSEMBLE_OK 13`).
 
 - [ ] Implement `hooks/store.js` — Single-Owner `.userchamp.json` Ledger, External-Human Trust Boundary, Outbound Ladder, All 3 Wire Envelopes & Lock-Free `< 4096B` LF-Only `.rainmaker-inbox.jsonl` Writer:
   - Constants & strict censorship regexes:
