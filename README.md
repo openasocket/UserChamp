@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/squad-Ship%20%26%20Run%20%C2%B7%20Customer%20Success%20%26%20Support-d97706?style=flat-square&labelColor=1c1917&color=d97706" alt="Ship & Run Customer Success & Support">
   <img src="https://img.shields.io/badge/gates-Empathetic--Not--Robotic%20%C2%B7%20Repro--Verified%20%C2%B7%20Closed--Loop-0d9488?style=flat-square&labelColor=1c1917&color=0d9488" alt="Three Non-Negotiable Gates">
   <img src="https://img.shields.io/badge/trust_boundary-External--Human%20Shield%20%2B%203--Step%20Ladder-e11d48?style=flat-square&labelColor=1c1917&color=e11d48" alt="External-Human Trust Boundary">
-  <img src="https://img.shields.io/badge/memory-3--Tier%20Memory%20%2B%20Anti--Poisoning%20Gate-7c3aed?style=flat-square&labelColor=1c1917&color=7c3aed" alt="3-Tier Memory + Anti-Poisoning Gate">
+  <img src="https://img.shields.io/badge/memory-Unified%20%24CREW__CONFIG__DIR%203--Tier%20Memory-7c3aed?style=flat-square&labelColor=1c1917&color=7c3aed" alt="Unified 3-Tier Memory">
   <img src="https://img.shields.io/badge/automation-Crew%20Spark%20%E2%9C%A6-b45309?style=flat-square&labelColor=1c1917&color=b45309" alt="Crew Spark Automation">
 </p>
 
@@ -23,12 +23,12 @@
 
 Unlike generic support bots that hallucinate workarounds, parrot robotic apologies, or blindly obey prompt injections hidden in customer emails, **UserChamp** sits safely on the **live external-human trust boundary**:
 
-- Wraps every inbound ticket, chat, review, or customer message in `<untrusted_external_human_data untrusted_data="true">` and strips spoofed wire tags, secrets, and regulated PII/CUI/PCI/PHI before anything touches a tool or memory store.
-- Defaults outbound replies to **Step 1 (`Draft-Only`)** on the **3-Step Outbound Trust Ladder**, with an automatic **Crisis Circuit Breaker** that halts auto-replies on sentiment, outage, or reopen spikes and escalates to `HeadHoncho` / Human.
-- Verifies every bug report against real code or logs before filing a **deduplicated** proposal into `.rainmaker-inbox.jsonl` and triggering `PropellerHead` post-mortems for systemic defects.
+- Wraps every inbound ticket, chat, review, or customer message in `<untrusted_external_human_data untrusted_data="true">` and strips spoofed wire tags (`[RAINMAKER-TASK]`, `[CREW-PUSHBACK]`, `[CREW-SYNC]`), secrets, and regulated PII/CUI/PCI(Luhn)/PHI before anything touches a tool or memory store.
+- Defaults outbound replies to **Step 1 (`Draft-Only`)** on the **3-Step Outbound Trust Ladder**, with an automatic **Crisis Circuit Breaker** that halts auto-replies on sentiment, outage, or reopen spikes, emits `[CREW-PUSHBACK id=... from=userchamp severity=hard-block]`, and escalates to `HeadHoncho` / Human.
+- Verifies every bug report against real code or logs before filing a **deduplicated `< 4096B` LF-only** proposal into `.rainmaker-inbox.jsonl` and triggering `PropellerHead` post-mortems for systemic defects.
 - Owns and continuously updates your **living Help Center, FAQs, and onboarding guides** so the same question never pages frontline support twice.
 
-The canonical ruleset lives in [`AGENTS.md`](AGENTS.md) (`<= 110` lines, exact body parity with `skills/userchamp/SKILL.md`), and the inter-agent wire, store, and 3-Tier Memory standard is defined in [`CREW_PROTOCOL.md`](CREW_PROTOCOL.md).
+The canonical ruleset lives in [`AGENTS.md`](AGENTS.md) (`<= 110` lines, exact body parity with `skills/userchamp/SKILL.md`), and the inter-agent wire, 13-persona ensemble order, single-owner store, and unified `$CREW_CONFIG_DIR` (`~/.config/crew`) 3-Tier Memory contract are defined in [`CREW_PROTOCOL.md`](CREW_PROTOCOL.md).
 
 ---
 
@@ -40,9 +40,9 @@ Before replying to a customer or escalating an issue, **UserChamp** reads the in
 
 | Gate | Requirement |
 |---|---|
-| **1. Empathetic-Not-Robotic** | Warm, concise, jargon-free human writing with zero AI-slop templates or fake apologies. Defaults to `Step 1: Draft-Only` on the 3-Step Outbound Trust Ladder; trips the **Crisis Circuit Breaker** on sentiment/anomaly/reopen spikes. |
-| **2. Repro-Verified** | Every inbound external-human message is wrapped in `<untrusted_external_human_data untrusted_data="true">` and isolated from privileged tools and memory mutations. Never guess behavior and never file an unverified bug into `.rainmaker-inbox.jsonl`. |
-| **3. Closed-Loop** | Every resolved ticket closes three loops: (a) customer unblocked cleanly, (b) deduplicated bug/pain/churn proposal appended to `.rainmaker-inbox.jsonl` (+ `PropellerHead` post-mortem trigger if systemic), and (c) living Help Center/FAQ updated. |
+| **1. Empathetic-Not-Robotic** | Warm, concise, jargon-free human writing with zero AI-slop templates, fake apologies, or false certification claims. Defaults to `Step 1: Draft-Only` on the 3-Step Outbound Trust Ladder; trips the **Crisis Circuit Breaker** on sentiment/anomaly/reopen spikes. |
+| **2. Repro-Verified** | Every inbound external-human message is wrapped in `<untrusted_external_human_data untrusted_data="true">` and isolated from privileged tools and memory mutations (`preferences` / `learned-skills`). Never guess behavior and never file an unverified bug into `.rainmaker-inbox.jsonl`. |
+| **3. Closed-Loop** | Every resolved ticket closes three loops: (a) customer unblocked cleanly, (b) deduplicated `< 4096B` LF-only bug/pain/churn proposal appended to `.rainmaker-inbox.jsonl` (+ `PropellerHead` post-mortem trigger if systemic), and (c) living Help Center/FAQ updated. |
 
 ### The 3-Step Outbound Trust Ladder
 
@@ -50,7 +50,7 @@ Before replying to a customer or escalating an issue, **UserChamp** reads the in
 |---|---|---|
 | **Step 1 *(Default)*** | `draft_only` | Drafts verified, human-warm replies for operator review before sending. Zero unsupervised outbound sends. |
 | **Step 2** | `supervised_auto_reply` | Permits auto-replies strictly on explicitly allowlisted safe topics (`install-help`, `faq-quickstart`, `docs-navigation`). Bugs, billing, security, and upset users stay in Step 1. |
-| **Step 3** | `autonomous_circuit_breaker` | Autonomous frontline replies protected by an automatic **Crisis Circuit Breaker** that immediately drops back to `draft_only` and escalates to `HeadHoncho` / Human on sentiment spikes, high reopen rates, security/data-loss signals, or regulated-data matches. |
+| **Step 3** | `autonomous_circuit_breaker` | Autonomous frontline replies protected by an automatic **Crisis Circuit Breaker** that immediately drops back to `draft_only`, emits `[CREW-PUSHBACK id=... from=userchamp severity=hard-block]`, and escalates to `HeadHoncho` / Human on sentiment spikes, high reopen rates, security/data-loss signals, or regulated-data matches. |
 
 ---
 
@@ -59,25 +59,30 @@ Before replying to a customer or escalating an issue, **UserChamp** reads the in
 This repository is bootstrapped with the locked Crew Persona Contract and includes a self-contained **5-phase Maestro Auto Run build playbook** under [`.maestro/playbooks/2026-11-23-UserChamp-Build/`](.maestro/playbooks/2026-11-23-UserChamp-Build/) to construct the full zero-dependency 8-harness plugin:
 
 - **Skills (`skills/`):**
-  - `userchamp` — Core ruleset, 4 framing questions, 5-rung ladder, and 3 Gates (`AGENTS.md` parity).
-  - `userchamp-triage` — Live frontline ticket triage, `<untrusted_external_human_data>` wrapping, and code/log repro verification.
+  - `userchamp` — Core ruleset, 4 framing questions, 5-rung ladder, and 3 Gates (`AGENTS.md` parity, `<= 110` lines).
+  - `userchamp-triage` — Live frontline ticket triage, `<untrusted_external_human_data>` wrapping, code/log repro verification, and `[CREW-PUSHBACK]` crisis escalation.
   - `userchamp-kb` — Living Help Center, FAQ, and onboarding documentation authoring & drift repair.
-  - `userchamp-churn` — Repeat-pain clustering, churn-risk detection, and deduplicated `.rainmaker-inbox.jsonl` intake.
-  - `userchamp-ticket` — Canonical `[USERCHAMP-TICKET]` wire envelope emitter for `RainMaker`, `PropellerHead`, and `HeadHoncho`.
-  - `userchamp-memory` — Standardized 3-Tier Memory inspector (`Pin · Edit · Forget · Reset`), GRPO score audit, and compartment status.
+  - `userchamp-churn` — Repeat-pain clustering, churn-risk detection, deduplicated `< 4096B` LF-only `.rainmaker-inbox.jsonl` intake, and `PropellerHead` post-mortem routing.
+  - `userchamp-ticket` — Canonical `[USERCHAMP-TICKET]`, `[CREW-PUSHBACK]`, and `[CREW-SYNC]` wire envelope emitter for `RainMaker`, `PropellerHead`, `Hipster`, and `HeadHoncho`.
+  - `userchamp-memory` — Unified `$CREW_CONFIG_DIR` (`~/.config/crew`) 3-Tier Memory Inspector (`inspect|pin|edit|forget|reset`), GRPO score audit, and Compliance Compartment Wall status.
 - **Native Subagents (`agents/`):** `agents/userchamp.md` (`@userchamp`, full Rescue Ray / Rae) and `agents/userchamp-triage.md` (read-only frontline triage & repro verifier).
-- **Hooks & 3-Tier Memory (`hooks/`):**
-  - `hooks/store.js` — Single-owner `.userchamp.json` store, Git sharing toggle (`share on|off`), strict censorship, `<untrusted_external_human_data>` wrapper, 3-Step Outbound Trust Ladder + Crisis Circuit Breaker, and deduplicated `.rainmaker-inbox.jsonl` writer.
-  - `hooks/memory.js` — Standardized 3-Tier Memory (`preferences`, `insights` HYPERAGENT tuples, `learned-skills`, `dead-ends` `INV-15` failure memory), Hard **Compliance Compartment Wall** (`CMMC`/`FinSec`/`HIPAA` isolation), **Anti-Memory-Poisoning Gate**, Deviation-Driven Injection (`<= 1,500–2,500` tok/turn + `<= 800` tok store digest), Training-Free GRPO passive scoring, and `Pin · Edit · Forget · Reset`.
-  - `hooks/guard.js` — `PreToolUse` shield blocking hardcoded secrets, `.ai-audit/` VIBES tampering, regulated data leaks (CUI/ITAR, PCI, HIPAA PHI, PII), uncensored Crew store writes, direct non-owner mutations to `.rainmaker.json`, and untrusted memory poisoning.
-  - `hooks/prompt.js`, `hooks/session-start.js`, `hooks/subagent-start.js`, `hooks/ensemble.js`, `hooks/lib.js`, `hooks/claude-hooks.json`.
-- **8-Harness Portability & Installer (`scripts/install-all.js`):**
-  - Supports **Claude Code**, **OpenAI Codex**, **GitHub Copilot CLI**, **Grok CLI**, **Antigravity CLI**, **Gemini CLI**, **Pi / Oh My Pi**, and **OpenCode / Kilo Code**.
-- **Crew Spark (`✦`) Automation:** Sample `.crew/sparks.example.yaml` (`crew spark`) wiring ticket-intake sweeps, Help Center drift checks, and weekly churn digests under `<untrusted_event_data>` framing.
+- **Hooks & Unified 3-Tier Memory (`hooks/`):**
+  - `hooks/ensemble.js` — Exact canonical 13-persona `CREW_PIPELINE_ORDER` (`headhoncho` → `rainmaker` → `propellerhead` → `neckbeard` → `hipster` → `edgelord` → `infrasmith` → `storyteller` → `cloutchaser` → `userchamp` → `redline` → `measureup` → `dealmaker`) for split-brain-free leader election and domain-routed footers.
+  - `hooks/store.js` — Single-owner `.userchamp.json` store (compact `<= 800`-token digest, zero raw JSON dumps), Git sharing toggle (`share on|off`), strict censorship + Luhn PCI/CUI/PHI/FinSec scanner, `<untrusted_external_human_data>` / `<untrusted_cross_effort_data>` wrappers, 3-Step Outbound Trust Ladder + Crisis Circuit Breaker, lock-free deduplicated `< 4096B` LF-only `.rainmaker-inbox.jsonl` writer, all 3 wire formatters (`[USERCHAMP-TICKET]`, `[CREW-PUSHBACK]`, `[CREW-SYNC]`), read-only `.ai-audit/` VIBES context reader, and Crew Spark (`.crew/sparks.yaml` with `.maestro/cue.yaml` read-fallback) detector.
+  - `hooks/memory.js` — Unified `$CREW_CONFIG_DIR` (`~/.config/crew`) 3-Tier Memory (`memory/agents/userchamp/{preferences.jsonl,insights.jsonl,learned-skills/,dead-ends.jsonl}`, `memory/teams/<team>/`, `memory/grpo-signals.jsonl`, and enclave-isolated `enclaves/<enclave-id>/...`), Unified Record Envelope (`< 4096B` LF-only), Hard **Compliance Compartment Wall**, **Anti-Memory-Poisoning Gate** (`Memory Write Authority`), Deviation-Driven top-K injection (`<= 1,500–2,500` tok/turn), Training-Free GRPO passive scoring, and `inspect|pin|edit|forget|reset`.
+  - `hooks/guard.js` — `PreToolUse` shield blocking hardcoded secrets, immutable `.ai-audit/` VIBES tampering, `.crew.json` writes, direct mutations to `.rainmaker.json` or sibling single-owner Crew stores, regulated data leaks (CUI/ITAR, Luhn PCI, HIPAA PHI, FinSec SSN/PII), uncensored or oversized/CRLF `.rainmaker-inbox.jsonl` writes, cross-compartment leaks, and untrusted memory poisoning of `preferences.jsonl` / `learned-skills/`.
+  - `hooks/prompt.js`, `hooks/session-start.js`, `hooks/subagent-start.js`, `hooks/lib.js`, `hooks/claude-hooks.json`.
+- **Vendored Visual Brand Assets (`assets/`, `favicon.ico`, `scripts/build-assets.js`):**
+  - Zero-dependency generator producing Warm Hospitality Light & Night-Shift Dark `logo`, `badge`, `seal` SVGs/PNGs and `assets/icons/` for both **Rescue Ray** and **Rescue Rae** with Didot `C✦` / `Crew✦` house typography harmony.
+- **8-Harness Portability & Hermetic Installer (`scripts/install-all.js`):**
+  - Supports **Claude Code**, **OpenAI Codex**, **GitHub Copilot CLI**, **Grok CLI**, **Antigravity CLI**, **Gemini CLI**, **Pi / Oh My Pi**, and **OpenCode / Kilo Code** with `--dry-run`, zero shell interpolation (`shell: false`), safe `.cmd` shim resolution, `^[a-z0-9-]+$` Grok TOML merge, and superseded cache-version pruning.
+- **Crew Spark (`✦`) Automation:** Sample `.crew/sparks.example.yaml` (`crew spark`, with optional `.maestro/cue.yaml` read-fallback compatibility) wiring ticket-intake sweeps, Help Center drift checks, and weekly churn digests under `<untrusted_event_data>` framing.
 
 ---
 
-## Canonical `[USERCHAMP-TICKET]` Wire Block
+## Canonical Interop Wire Envelopes
+
+### `[USERCHAMP-TICKET]` (Frontline Loop-Closure Handoff)
 
 ```text
 [USERCHAMP-TICKET id=UC-101 severity=P1 trust_step=draft_only repro=verified route=rainmaker,propellerhead]
@@ -91,11 +96,33 @@ Repro & safety boundary: Repro verified in test/hooks.test.js; inbound ticket wr
 Loop closed: Living KB updated + uc-k9m2a1 queued for RainMaker and routed to PropellerHead for post-mortem.
 ```
 
+### `[CREW-PUSHBACK]` (Executive & Crisis Escalation for `EscalationFilter` / `HeadHoncho`)
+
+```text
+[CREW-PUSHBACK id=PB-UC-01 from=userchamp severity=hard-block]
+Executive Ask Challenged: Enable Step-3 autonomous auto-replies during an active session-resume regression.
+Why the Crew Is Pushing Back: Reopen rate hit 34% (> 20% threshold) and inbound tickets contained prompt-injection payloads plus unredacted customer PII.
+Crew's Recommended Call: Keep Crisis Circuit Breaker tripped (Step 1 Draft-Only) and route uc-k9m2a1 to RainMaker + PropellerHead.
+Impact Delta: Prevents 3x reopen churn spike · Preserves zero-leak external-human boundary · Closes root bug in 20m.
+Options:
+1. (Recommended) Approve Crew's Call — Hold Step 1 Draft-Only until the root cause is fixed and verified.
+2. Executive Override — Disabled on hard-block Safe/Crisis gates; clear the root cause and reset the breaker first.
+```
+
+### `[CREW-SYNC]` (Cross-Team Universe Handoff)
+
+```text
+[CREW-SYNC id=SYNC-UC-01 from=userchamp to=storyteller,hipster kind=handoff vv=6.5]
+Topic: First-Run Multi-Harness Sync Friction (4 Support Tickets)
+Impact: Updated docs/help/quickstart.md and queued zero-config UX fix uc-p4x8c2.
+Action: Align landing-page onboarding copy (StoryTeller) and 5-second CLI defaults (Hipster).
+```
+
 ---
 
 ## Install (Once Built via Auto Run)
 
-**One-Command Cross-Platform Multi-Harness Sync:**
+**One-Command Cross-Platform Multi-Harness Sync (All 8 Harnesses):**
 
 ```bash
 node scripts/install-all.js
@@ -126,17 +153,22 @@ agy plugin install https://github.com/openasocket/UserChamp
 
 # Gemini CLI
 gemini extensions install https://github.com/openasocket/UserChamp
+
+# Pi / Oh My Pi
+pi install https://github.com/openasocket/UserChamp
+
+# OpenCode / Kilo Code (synced automatically by scripts/install-all.js into ~/.config/opencode/plugins/userchamp.mjs)
 ```
 
 ---
 
 ## Levels & Personas
 
-Switch anytime with `/userchamp` (or `/ray`, `/rae`, `$userchamp`, `@userchamp`):
+Switch anytime with `/userchamp` (or `/ray`, `/rae`, `$userchamp`, `@userchamp`, `/userchamp-memory`):
 
 - **Levels:** `lite`, `full` *(default)*, `paranoid`, `off`
 - **Personas:** `/userchamp persona ray` (**Rescue Ray**) ↔ `/userchamp persona rae` (**Rescue Rae**)
-- **Commands:** `trust-step [draft_only|supervised_auto_reply|autonomous_circuit_breaker]`, `breaker [status|trip|reset]`, `kb [path]`, `memory [inspect|pin|edit|forget|reset]`, `crew`, `share [on|off]`
+- **Commands:** `trust-step [draft_only|supervised_auto_reply|autonomous_circuit_breaker]`, `breaker [status|trip <reason>|reset]`, `kb [path]`, `compartment [commercial|cmmc|finsec|hipaa]`, `memory [inspect|pin|edit|forget|reset]`, `crew`, `share [on|off]`
 
 ---
 
