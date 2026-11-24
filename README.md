@@ -1,7 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo.svg" width="220" alt="UserChamp — Rescue Ray / Rae, Ship &amp; Run Customer Success &amp; Support specialist of the 13-Persona Crew Universe">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dual-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/hero-dual.png">
+    <img src="assets/hero-dual.png" width="880" alt="UserChamp — Rescue Ray &amp; Rescue Rae, Ship &amp; Run Customer Success &amp; Support specialist of the 13-Persona Crew Universe">
   </picture>
 </p>
 
@@ -89,7 +90,7 @@ This repository ships the complete zero-dependency (`Node >=18`) 8-harness plugi
   - `hooks/guard.js` — `PreToolUse` shield blocking hardcoded secrets, immutable `.ai-audit/` VIBES tampering, `.crew.json` writes, direct mutations to `.rainmaker.json` or sibling single-owner Crew stores, regulated data leaks (CUI/ITAR, Luhn PCI, HIPAA PHI, FinSec SSN/PII), uncensored or oversized/CRLF `.rainmaker-inbox.jsonl` writes, cross-compartment leaks, and untrusted memory poisoning of `preferences.jsonl` / `learned-skills/`.
   - `hooks/prompt.js`, `hooks/session-start.js`, `hooks/subagent-start.js`, `hooks/lib.js`, `hooks/claude-hooks.json`.
 - **Vendored Visual Brand Assets (`assets/`, `favicon.ico`, `scripts/build-assets.js`):**
-  - Zero-dependency generator (`npm run build:assets`) producing 49 vendored Warm Hospitality Light & Night-Shift Dark `logo`, `badge`, `seal` SVGs/PNGs and `assets/icons/` + `favicon.ico` for both **Rescue Ray** and **Rescue Rae** with Didot `C✦` / `Crew✦` house typography harmony.
+  - Founding-5-style comic-ink / halftone / die-cut sticker character portraits (`ray`, `ray-dark`, `ray-sticker`, `rae`, `rae-dark`, `rae-sticker`, `hero-dual`, `hero-dual-dark`) and app icons (`assets/icons/`), alongside zero-dependency (`npm run build:assets`) Warm Hospitality Light & Night-Shift Dark `logo`, `badge`, `seal` SVGs/PNGs and `favicon.ico` for both **Rescue Ray** and **Rescue Rae** with Didot `C✦` / `Crew✦` house typography harmony.
 - **8-Harness Portability & Hermetic Installer (`scripts/install-all.js`):**
   - Supports **Claude Code**, **OpenAI Codex**, **GitHub Copilot CLI**, **Grok CLI**, **Antigravity CLI**, **Gemini CLI**, **Pi / Oh My Pi** (`pi-extension/index.js`), and **OpenCode / Kilo Code** (`.opencode/plugins/userchamp.mjs`) with `--dry-run`, `--json`, zero shell interpolation (`shell: false`), safe `.cmd` shim resolution, `^[a-z0-9-]+$` Grok TOML merge, and superseded cache-version pruning.
 - **Crew Spark (`✦`) Automation:** Sample `.crew/sparks.example.yaml` (`crew spark`, with optional `.maestro/cue.yaml` read-fallback compatibility) wiring ticket-intake sweeps, Help Center drift checks, and weekly churn digests under `<untrusted_event_data>` framing.
