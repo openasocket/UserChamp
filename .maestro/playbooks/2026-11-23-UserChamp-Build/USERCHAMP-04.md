@@ -4,7 +4,7 @@ Package `UserChamp` for all 8 AI agent harnesses (`Claude Code`, `OpenAI Codex`,
 
 <!-- MAESTRO:MODEL tier="medium" effort="medium" reason="Manifest creation, adapter wiring, procedural SVG/PNG/ICO asset generation, and the hermetic cross-platform installer follow locked Crew patterns and require exact parity across all 8 harnesses." -->
 
-- [ ] Create all static harness manifests sharing the exact `package.json` description pitch:
+- [x] Create all static harness manifests sharing the exact `package.json` description pitch:
   - `plugin.json`: `{ "name": "userchamp", "description": "<exact pitch>", "skills": "./skills" }` (NO `hooks` key).
   - `gemini-extension.json`: `{ "name": "userchamp", "version": "0.1.0", "description": "<exact pitch>", "contextFileName": "AGENTS.md" }`.
   - `.claude-plugin/plugin.json`: includes `"name": "userchamp"`, `"version": "0.1.0"`, `"description": "<exact pitch>"`, `"author": { "name": "userchamp contributors" }`, `"keywords": ["customer-support", "customer-success", "triage", "help-center", "churn-prevention", "multi-agent-crew", "crew-spark", "vibes"]`, `"hooks": ["./hooks/claude-hooks.json"]`.
@@ -14,6 +14,7 @@ Package `UserChamp` for all 8 AI agent harnesses (`Claude Code`, `OpenAI Codex`,
   - `.github/copilot-instructions.md`: concise GitHub Copilot instructions referencing `AGENTS.md`, the 3 Gates (`Empathetic-Not-Robotic`, `Repro-Verified`, `Closed-Loop`), `<untrusted_external_human_data>`, `Step 1: Draft-Only`, `[USERCHAMP-TICKET]` / `[CREW-PUSHBACK]` / `[CREW-SYNC]`, unified `$CREW_CONFIG_DIR` 3-Tier Memory, and `.userchamp.json`.
   - `.grok-plugin/marketplace.json`: `{ "name": "userchamp", "plugins": [{ "name": "userchamp", "description": "<exact pitch>", "source": "./skills", "category": "productivity" }] }`.
   - Confirm `hooks/hooks.json` does NOT exist (only `hooks/claude-hooks.json`) and validate every JSON file parses cleanly.
+  - _Completed:_ Created all 8 static harness manifests (`plugin.json`, `gemini-extension.json`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json`, `.github/plugin/plugin.json`, `.grok-plugin/marketplace.json`, plus `.github/copilot-instructions.md`) sharing the exact `package.json` pitch, confirmed `hooks/hooks.json` does not exist and only `hooks/claude-hooks.json` is referenced where appropriate, and validated JSON parsing and path/token hygiene (`TASK1_MANIFESTS_OK`).
 
 - [ ] Create native host adapters for OpenCode / Kilo Code and Pi / Oh My Pi, plus the opt-in Crew Spark (`✦`) template:
   - `.opencode/plugins/userchamp.mjs`: ESM plugin mirroring `RainMaker/.opencode/plugins/rainmaker.mjs` — loads all 6 bundled `UserChamp` skills, registers `/userchamp` and `/userchamp-memory` commands, and injects `formatEnsembleRules` + compact `<= 800`-token `formatStoreDigest` + Deviation-Driven top-K memories (`<= 2,000` tok from `$CREW_CONFIG_DIR`) on `context`, `compaction`, and `experimental.chat.system.transform`.
