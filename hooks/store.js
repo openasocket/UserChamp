@@ -11,6 +11,7 @@ const { createHash } = require('crypto');
 const { execFileSync } = require('child_process');
 const {
   CREW_STORE_FILES,
+  getCrewStoreFiles,
   normalizePersona,
   personaLabel,
   configBase,
@@ -1555,9 +1556,10 @@ function readVibesContext(root = process.cwd()) {
   };
 }
 
-function readCrewPeerStores(root = process.cwd()) {
+function readCrewPeerStores(root = process.cwd(), env = process.env) {
   const peers = {};
-  for (const [id, fileName] of Object.entries(CREW_STORE_FILES)) {
+  const allStoreFiles = getCrewStoreFiles(env);
+  for (const [id, fileName] of Object.entries(allStoreFiles)) {
     if (id === 'userchamp') continue;
     const fp = path.join(root, fileName);
     if (!fs.existsSync(fp)) continue;

@@ -15,7 +15,7 @@
 
 const path = require('path');
 const {
-  CREW_STORE_FILES,
+  getDynamicSiblingStoreMap,
   crewConfigDir,
   readInput,
   readLevel,
@@ -81,14 +81,6 @@ const UNSAFE_SHELL = [
     /\bgit\s+(?:commit|push)\b[^\n;&|]*\s--no-verify\b/,
   ],
 ];
-
-// Sibling single-owner Crew stores (all 12 non-UserChamp personas).
-const SIBLING_STORE_MAP = Object.entries(CREW_STORE_FILES)
-  .filter(([id]) => id !== 'userchamp')
-  .reduce((acc, [id, fileName]) => {
-    acc[fileName] = id;
-    return acc;
-  }, {});
 
 const UNTRUSTED_MARKER_RE = /<\/?untrusted_(?:external_human|event|cross_effort)_data\b/i;
 const UNTRUSTED_PROVENANCE_RE =
@@ -548,18 +540,19 @@ function isRainmakerInboxPath(normPath) {
   return canonicalSegment(path.posix.basename(normPath)) === '.rainmaker-inbox.jsonl';
 }
 
-function findSiblingStoreTarget(normPath) {
+function findSiblingStoreTarget(normPath, env = process.env) {
   const base = canonicalSegment(path.posix.basename(normPath));
-  if (Object.prototype.hasOwnProperty.call(SIBLING_STORE_MAP, base)) {
-    return { fileName: base, owner: SIBLING_STORE_MAP[base] };
+  const siblingMap = getDynamicSiblingStoreMap('userchamp', env);
+  if (Object.prototype.hasOwnProperty.call(siblingMap, base)) {
+    return { fileName: base, owner: siblingMap[base] };
   }
   return null;
 }
 
-function findBashStoreTamper(rawCmd) {
+function findBashStoreTamper(rawCmd, env = process.env) {
   const targets = extractBashMutationTargets(rawCmd);
   for (const target of targets) {
-    const sibling = findSiblingStoreTarget(target);
+    const sibling = findSiblingStoreTarget(target, env);
     if (sibling) return sibling;
   }
   return null;
@@ -784,9 +777,9 @@ function check(tool, input, level, env = process.env) {
   const normPath = rawPath ? normalizePosix(rawPath) : '';
   const text = String(payload(tool, input) || '');
 
-  // 3. Single-Owner Store Enforcement (All 12 sibling Crew stores)
+  // 3. Single-Owner Store Enforcement (Built-in 12 + dynamic §4.5 sibling Crew stores)
   if (FILE_TOOLS.has(tool) && normPath) {
-    const sibling = findSiblingStoreTarget(normPath);
+    const sibling = findSiblingStoreTarget(normPath, env);
     if (sibling) {
       if (sibling.fileName === '.rainmaker.json') {
         return (
@@ -801,7 +794,7 @@ function check(tool, input, level, env = process.env) {
   }
 
   if (tool === 'Bash' && text) {
-    const bashSibling = findBashStoreTamper(text);
+    const bashSibling = findBashStoreTamper(text, env);
     if (bashSibling) {
       if (bashSibling.fileName === '.rainmaker.json') {
         return (

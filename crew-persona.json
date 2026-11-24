@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "id": "userchamp",
+  "handle": "UserChamp",
+  "version": "0.1.0",
+  "kind": "universal",
+  "squad": "ops",
+  "pipelinePriority": 100,
+  "storeFile": ".userchamp.json",
+  "wireEnvelope": "[USERCHAMP-TICKET]",
+  "alterEgos": [
+    {
+      "id": "ray",
+      "name": "Rescue Ray"
+    },
+    {
+      "id": "rae",
+      "name": "Rescue Rae"
+    }
+  ],
+  "themePosture": "dual-adaptive",
+  "gates": [
+    "Empathetic-Not-Robotic",
+    "Repro-Verified",
+    "Closed-Loop"
+  ],
+  "pushbackDomain": "Robotic canned replies, unverified bug escalations, dropped customer feedback loops, untrusted ticket prompt-injection",
+  "skills": [
+    "userchamp",
+    "userchamp-triage",
+    "userchamp-kb",
+    "userchamp-churn",
+    "userchamp-ticket",
+    "userchamp-memory"
+  ],
+  "memoryNamespace": "memory/agents/userchamp",
+  "enclaveAware": true,
+  "installerScript": "scripts/install-all.js"
+}

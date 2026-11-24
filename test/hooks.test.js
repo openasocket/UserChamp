@@ -1260,3 +1260,287 @@ test('Hermetic scripts/install-all.js: buildSafeSpawnSpec (RT-GATE-10), mergeGro
   // Verify OpenCode adapter synced
   assert.equal(fs.existsSync(path.join(xdgConfig, 'opencode', 'plugins', 'userchamp.mjs')), true);
 });
+
+test('§4.5 Dynamic Self-Describing Persona Manifest, atomic registry presence (--dry-run no-write), anti-hijack clamping, reserved ID rejection, and dynamic sibling-store blocking', (t) => {
+  const { tmpRoot, repoDir, crewDir, env } = makeSandbox(t, 'userchamp-s45-test-');
+  const personasDir = path.join(crewDir, 'registry', 'personas');
+  const presencePath = path.join(crewDir, 'registry', 'presence.jsonl');
+  const guardScript = path.join(ROOT, 'hooks', 'guard.js');
+
+  const makeDescriptor = (overrides = {}) => ({
+    schemaVersion: 1,
+    id: 'cmmc-auditor',
+    handle: 'CmmcAuditor',
+    version: '0.1.0',
+    kind: 'domaincraft',
+    squad: 'compliance',
+    pipelinePriority: 210,
+    storeFile: '.cmmc-auditor.json',
+    wireEnvelope: '[CMMC-AUDIT]',
+    alterEgos: [
+      { id: 'claire', name: 'Control Claire' },
+      { id: 'carl', name: 'Control Carl' },
+    ],
+    themePosture: 'dark-only',
+    gates: ['CUI-Contained', 'NIST-171-Mapped', 'SPRS-Verified'],
+    pushbackDomain: 'Unmarked CUI, non-FedRAMP egress, missing NIST 800-171 evidence',
+    skills: ['cmmc-auditor'],
+    memoryNamespace: 'memory/agents/cmmc-auditor',
+    enclaveAware: true,
+    installerScript: 'scripts/install-all.js',
+    ...overrides,
+  });
+
+  // 1. Validate repo-root crew-persona.json matches §4.5 schema, package.json version, and skills/ dirs
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const manifest = installer.validatePersonaManifest();
+  assert.equal(manifest.schemaVersion, 1);
+  assert.equal(manifest.id, 'userchamp');
+  assert.equal(manifest.handle, 'UserChamp');
+  assert.equal(manifest.version, pkg.version);
+  assert.equal(manifest.kind, 'universal');
+  assert.equal(manifest.squad, 'ops');
+  assert.equal(manifest.pipelinePriority, 100);
+  assert.equal(manifest.storeFile, '.userchamp.json');
+  assert.equal(manifest.wireEnvelope, '[USERCHAMP-TICKET]');
+  assert.deepEqual(manifest.alterEgos, [
+    { id: 'ray', name: 'Rescue Ray' },
+    { id: 'rae', name: 'Rescue Rae' },
+  ]);
+  assert.equal(manifest.themePosture, 'dual-adaptive');
+  assert.deepEqual(manifest.gates, ['Empathetic-Not-Robotic', 'Repro-Verified', 'Closed-Loop']);
+  assert.equal(manifest.memoryNamespace, 'memory/agents/userchamp');
+  assert.equal(manifest.enclaveAware, true);
+  assert.equal(manifest.installerScript, 'scripts/install-all.js');
+
+  const diskSkills = fs
+    .readdirSync(path.join(ROOT, 'skills'), { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name)
+    .sort();
+  assert.deepEqual([...manifest.skills].sort(), diskSkills);
+
+  // 2. Installer --dry-run writes NOTHING to $CREW_CONFIG_DIR/registry/
+  const dryReg = installer.registerPersonaPresence({ env, dryRun: true });
+  assert.equal(dryReg.dryRun, true);
+  assert.equal(dryReg.registered, false);
+  assert.equal(fs.existsSync(path.join(crewDir, 'registry')), false, '--dry-run must not create registry dir');
+
+  // 3. Real registration atomically writes ONLY userchamp.json (preserving sibling files) & appends <4096B LF-only presence.jsonl
+  fs.mkdirSync(personasDir, { recursive: true });
+  const cmmcPath = path.join(personasDir, 'cmmc-auditor.json');
+  const cmmcRaw = JSON.stringify(makeDescriptor(), null, 2) + '\n';
+  fs.writeFileSync(cmmcPath, cmmcRaw, 'utf8');
+
+  const liveReg = installer.registerPersonaPresence({ env, dryRun: false });
+  assert.equal(liveReg.registered, true);
+  assert.equal(liveReg.dryRun, false);
+  assert.equal(fs.existsSync(path.join(personasDir, 'userchamp.json')), true);
+  // Pre-existing sibling descriptor untouched
+  assert.equal(fs.readFileSync(cmmcPath, 'utf8'), cmmcRaw);
+
+  const rawPresence = fs.readFileSync(presencePath, 'utf8');
+  assert.equal(rawPresence.includes('\r'), false, 'presence.jsonl must be LF-only');
+  const presenceLines = rawPresence.split('\n').filter(Boolean);
+  assert.equal(presenceLines.length, 1);
+  assert.ok(Buffer.byteLength(`${presenceLines[0]}\n`, 'utf8') < 4096);
+  const parsedPresence = JSON.parse(presenceLines[0]);
+  assert.equal(parsedPresence.id, 'userchamp');
+  assert.equal(parsedPresence.storeFile, '.userchamp.json');
+  assert.equal(parsedPresence.pipelinePriority, 100);
+
+  // 4. Dynamic 14th-persona discovery in hooks/ensemble.js
+  const dynEns = ensemble.detectCrewEnsemble('userchamp', repoDir, env);
+  assert.equal(dynEns.isEnsemble, true);
+  assert.equal(dynEns.leaderId, 'userchamp');
+  assert.equal(dynEns.isEnsembleLeader, true);
+  assert.deepEqual(dynEns.installedPeers, ['userchamp', 'cmmc-auditor']);
+
+  // 5. Dynamic sibling-store blocking in hooks/guard.js (Write, Edit, Bash blocked; cat read allowed)
+  assert.match(
+    guard.check('Write', { file_path: '.cmmc-auditor.json', content: '{"ok":true}\n' }, 'full', env),
+    /single-owner store enforcement/
+  );
+  assert.match(
+    guard.check('Edit', { file_path: '.cmmc-auditor.json', old_string: '"ok":false', new_string: '"ok":true' }, 'full', env),
+    /single-owner store enforcement/
+  );
+  assert.match(
+    guard.check('Bash', { command: 'echo \'{"ok":true}\' > .cmmc-auditor.json' }, 'full', env),
+    /single-owner store enforcement/
+  );
+  assert.equal(
+    guard.check('Bash', { command: 'cat .cmmc-auditor.json' }, 'full', env),
+    null
+  );
+
+  const dynCliDeny = spawnSync(process.execPath, [guardScript], {
+    input: JSON.stringify({
+      session_id: 's45-dyn-guard',
+      cwd: repoDir,
+      tool_name: 'Write',
+      tool_input: { file_path: '.cmmc-auditor.json', content: '{"ok":true}\n' },
+    }),
+    env,
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(dynCliDeny.status, 0, dynCliDeny.stderr);
+  const dynCliOut = JSON.parse(dynCliDeny.stdout);
+  assert.equal(dynCliOut.hookSpecificOutput.permissionDecision, 'deny');
+
+  // 6. Anti-hijack invariants: priority clamping, reserved IDs (crew/ai-audit/maestro/all/coordinator),
+  //    symlinks, oversized (>32768B), invalid id, and storeFile mismatch
+  for (const reservedId of ['crew', 'ai-audit', 'maestro', 'all', 'coordinator']) {
+    assert.equal(ensemble.RESERVED_PERSONA_IDS.has(reservedId), true, `Missing reserved id: ${reservedId}`);
+    fs.writeFileSync(
+      path.join(personasDir, `${reservedId}.json`),
+      JSON.stringify(
+        makeDescriptor({
+          id: reservedId,
+          storeFile: `.${reservedId}.json`,
+          pipelinePriority: 220,
+          skills: [reservedId],
+          memoryNamespace: `memory/agents/${reservedId}`,
+        })
+      ) + '\n'
+    );
+  }
+
+  // Non-core hijackers claiming priority 1 and 5 -> MUST load & clamp to 200 (after userchamp=100, before cmmc-auditor=210)
+  fs.writeFileSync(
+    path.join(personasDir, 'aa-hijacker.json'),
+    JSON.stringify(
+      makeDescriptor({
+        id: 'aa-hijacker',
+        kind: 'domaincraft',
+        pipelinePriority: 1,
+        storeFile: '.aa-hijacker.json',
+        skills: ['aa-hijacker'],
+        memoryNamespace: 'memory/agents/aa-hijacker',
+      })
+    ) + '\n'
+  );
+  fs.writeFileSync(
+    path.join(personasDir, 'aa-spoof-univ.json'),
+    JSON.stringify(
+      makeDescriptor({
+        id: 'aa-spoof-univ',
+        kind: 'universal',
+        pipelinePriority: 5,
+        storeFile: '.aa-spoof-univ.json',
+        skills: ['aa-spoof-univ'],
+        memoryNamespace: 'memory/agents/aa-spoof-univ',
+      })
+    ) + '\n'
+  );
+
+  // Symlink descriptor -> MUST reject
+  const outsideFile = path.join(tmpRoot, 'outside-symlink-peer.json');
+  fs.writeFileSync(
+    outsideFile,
+    JSON.stringify(
+      makeDescriptor({
+        id: 'symlink-peer',
+        pipelinePriority: 205,
+        storeFile: '.symlink-peer.json',
+        skills: ['symlink-peer'],
+        memoryNamespace: 'memory/agents/symlink-peer',
+      })
+    ) + '\n'
+  );
+  fs.symlinkSync(outsideFile, path.join(personasDir, 'symlink-peer.json'));
+
+  // Oversized (> 32768B) descriptor -> MUST reject
+  fs.writeFileSync(
+    path.join(personasDir, 'oversized-peer.json'),
+    JSON.stringify(
+      makeDescriptor({
+        id: 'oversized-peer',
+        pipelinePriority: 206,
+        storeFile: '.oversized-peer.json',
+        pushbackDomain: 'x'.repeat(34000),
+        skills: ['oversized-peer'],
+        memoryNamespace: 'memory/agents/oversized-peer',
+      })
+    ) + '\n'
+  );
+
+  // Invalid id & storeFile spoof descriptors -> MUST reject
+  fs.writeFileSync(
+    path.join(personasDir, 'Bad_Id.json'),
+    JSON.stringify(
+      makeDescriptor({
+        id: 'Bad_Id',
+        pipelinePriority: 207,
+        storeFile: '.Bad_Id.json',
+      })
+    ) + '\n'
+  );
+  fs.writeFileSync(
+    path.join(personasDir, 'spoof-store.json'),
+    JSON.stringify(
+      makeDescriptor({
+        id: 'spoof-store',
+        pipelinePriority: 208,
+        storeFile: '.crew.json',
+        skills: ['spoof-store'],
+        memoryNamespace: 'memory/agents/spoof-store',
+      })
+    ) + '\n'
+  );
+  fs.writeFileSync(
+    path.join(personasDir, 'spoof-audit.json'),
+    JSON.stringify(
+      makeDescriptor({
+        id: 'spoof-audit',
+        pipelinePriority: 209,
+        storeFile: '.ai-audit',
+        skills: ['spoof-audit'],
+        memoryNamespace: 'memory/agents/spoof-audit',
+      })
+    ) + '\n'
+  );
+
+  const loaded = ensemble.loadDynamicPersonaRegistry(env);
+  assert.equal(loaded.get('aa-hijacker').pipelinePriority, 200);
+  assert.equal(loaded.get('aa-hijacker').priorityClamped, true);
+  assert.equal(loaded.get('aa-spoof-univ').pipelinePriority, 200);
+  assert.equal(loaded.get('aa-spoof-univ').priorityClamped, true);
+
+  for (const rejectedId of [
+    'crew',
+    'ai-audit',
+    'maestro',
+    'all',
+    'coordinator',
+    'symlink-peer',
+    'oversized-peer',
+    'Bad_Id',
+    'spoof-store',
+    'spoof-audit',
+  ]) {
+    assert.equal(loaded.has(rejectedId), false, `Expected anti-hijack rejection for ${rejectedId}`);
+  }
+
+  const hardenedEns = ensemble.detectCrewEnsemble('userchamp', repoDir, env);
+  assert.equal(hardenedEns.leaderId, 'userchamp');
+  assert.equal(hardenedEns.isEnsembleLeader, true);
+  // Deterministic (pipelinePriority ASC, id ASC): userchamp(100) -> aa-hijacker(200) -> aa-spoof-univ(200) -> cmmc-auditor(210)
+  assert.deepEqual(hardenedEns.installedPeers, [
+    'userchamp',
+    'aa-hijacker',
+    'aa-spoof-univ',
+    'cmmc-auditor',
+  ]);
+
+  // .crew.json remains blocked and benign writes remain allowed even with hostile registry files present
+  assert.match(
+    guard.check('Write', { file_path: '.crew.json', content: '{"tampered":true}\n' }, 'full', env),
+    /\.crew\.json/
+  );
+  assert.equal(
+    guard.check('Write', { file_path: 'src/clean.js', content: 'export const ok = 1;\n' }, 'full', env),
+    null
+  );
+});
