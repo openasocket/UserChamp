@@ -19,12 +19,19 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const {
+  getCrewConfigDir,
+  validatePersonaDescriptorFile,
+} = require('../hooks/ensemble');
 
 const ROOT = path.resolve(__dirname, '..');
 const PLUGIN_ID = 'userchamp';
 const REPO_SLUG = 'openasocket/UserChamp';
 const REPO_URL = 'https://github.com/openasocket/UserChamp';
 const REPO_GIT_URL = 'https://github.com/openasocket/UserChamp.git';
+const PRESENCE_MAX_LINE_BYTES = 4096;
+
+let atomicRegistryNonce = 0;
 
 const SYNC_ITEMS = [
   'AGENTS.md',
@@ -33,6 +40,7 @@ const SYNC_ITEMS = [
   'CREW_PROTOCOL.md',
   'LICENSE',
   'package.json',
+  'crew-persona.json',
   'plugin.json',
   'gemini-extension.json',
   '.claude-plugin',
@@ -1026,12 +1034,120 @@ function syncPiAndOpenCode(bins, home, version, opts) {
   return results;
 }
 
+// ---------------------------------------------------------------------------
+// §4.5 Dynamic Self-Describing Persona Registration (Atomic Drop-In Presence)
+// ---------------------------------------------------------------------------
+
+function validatePersonaManifest(manifestPath = path.join(ROOT, 'crew-persona.json'), repoRoot = ROOT) {
+  const res = validatePersonaDescriptorFile(manifestPath, {
+    baseDir: repoRoot,
+    mode: 'repo-root',
+    checkInstallerExists: true,
+  });
+  if (!res.valid || !res.descriptor) {
+    throw new Error(`Invalid crew-persona.json: ${res.errors.join(' | ')}`);
+  }
+  if (res.descriptor.id !== PLUGIN_ID) {
+    throw new Error(
+      `Invalid crew-persona.json: expected id "${PLUGIN_ID}", got "${res.descriptor.id}".`
+    );
+  }
+  return res.descriptor;
+}
+
+function assertNotSymlinkIfExists(targetPath, label) {
+  let st;
+  try {
+    st = fs.lstatSync(targetPath);
+  } catch {
+    return null;
+  }
+  if (st.isSymbolicLink()) {
+    throw new Error(`Anti-hijack violation: ${label} must not be a symlink.`);
+  }
+  return st;
+}
+
+function writeFileAtomic(filePath, content) {
+  const tmpFile = `${filePath}.${process.pid}.${Date.now()}-${++atomicRegistryNonce}.tmp`;
+  fs.writeFileSync(tmpFile, content, { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpFile, filePath);
+}
+
+function registerPersonaPresence(options = {}) {
+  const env = options.env || process.env;
+  const dryRun = Boolean(options.dryRun);
+  const manifestPath = options.manifestPath || path.join(ROOT, 'crew-persona.json');
+  const repoRoot = options.repoRoot || ROOT;
+
+  const descriptor = validatePersonaManifest(manifestPath, repoRoot);
+  const crewDir = getCrewConfigDir(env);
+  const registryDir = path.join(crewDir, 'registry');
+  const personasDir = path.join(registryDir, 'personas');
+  const personaFile = path.join(personasDir, `${descriptor.id}.json`);
+  const presenceFile = path.join(registryDir, 'presence.jsonl');
+
+  const presenceRecord = {
+    schemaVersion: 1,
+    id: descriptor.id,
+    handle: descriptor.handle,
+    version: descriptor.version,
+    kind: descriptor.kind,
+    squad: descriptor.squad,
+    pipelinePriority: descriptor.pipelinePriority,
+    storeFile: descriptor.storeFile,
+    registeredAtIso: new Date().toISOString(),
+  };
+  const presenceLine = JSON.stringify(presenceRecord) + '\n';
+  const presenceBytes = Buffer.byteLength(presenceLine, 'utf8');
+  if (presenceLine.includes('\r') || presenceBytes >= PRESENCE_MAX_LINE_BYTES) {
+    throw new Error(
+      `Presence record violates < ${PRESENCE_MAX_LINE_BYTES}B LF-only framing (${presenceBytes}B).`
+    );
+  }
+
+  if (dryRun) {
+    return {
+      registered: false,
+      dryRun: true,
+      id: descriptor.id,
+      personaFile,
+      presenceFile,
+      presenceBytes,
+      action: `would register ${descriptor.id}.json and append ${presenceBytes}B presence line`,
+    };
+  }
+
+  assertNotSymlinkIfExists(crewDir, 'CREW_CONFIG_DIR');
+  assertNotSymlinkIfExists(registryDir, 'registry directory');
+  assertNotSymlinkIfExists(personasDir, 'registry/personas directory');
+  fs.mkdirSync(personasDir, { recursive: true, mode: 0o700 });
+
+  assertNotSymlinkIfExists(personaFile, `registry/personas/${descriptor.id}.json`);
+  assertNotSymlinkIfExists(presenceFile, 'registry/presence.jsonl');
+
+  const descriptorPayload = JSON.stringify(descriptor, null, 2) + '\n';
+  writeFileAtomic(personaFile, descriptorPayload);
+  fs.appendFileSync(presenceFile, presenceLine, { encoding: 'utf8', mode: 0o600 });
+
+  return {
+    registered: true,
+    dryRun: false,
+    id: descriptor.id,
+    personaFile,
+    presenceFile,
+    presenceBytes,
+    action: `registered ${descriptor.id}.json (v${descriptor.version}) & appended ${presenceBytes}B presence line`,
+  };
+}
+
 function syncAllHarnesses(options = {}) {
   const env = options.env || process.env;
   const dryRun = Boolean(options.dryRun);
   const home = getHomeDir(env);
   const version = readCurrentVersion();
   const commitSha = getLatestCommitSha(env);
+  const registry = registerPersonaPresence({ env, dryRun });
 
   const bins = {
     claude: findBinaryOnPath('claude', env),
@@ -1063,6 +1179,7 @@ function syncAllHarnesses(options = {}) {
     version,
     platform: `${process.platform} (${os.arch()})`,
     dryRun,
+    registry,
     results,
   };
 }
@@ -1078,6 +1195,9 @@ function formatSyncReport(report) {
     lines.push(`  ${icon} ${name} : ${r.action}`);
   }
   lines.push('─'.repeat(90));
+  if (report.registry) {
+    lines.push(`  Persona registry : ${report.registry.action}`);
+  }
   const updatedCount = report.results.filter((r) => r.detected).length;
   lines.push(
     `  Harnesses synced : ${updatedCount} / ${report.results.length} compatible AI agent harnesses detected`
@@ -1111,6 +1231,9 @@ module.exports = {
   scrubChildEnv,
   runCliSafe,
   mergeGrokEnabledPluginsToml,
+  getCrewConfigDir,
+  validatePersonaManifest,
+  registerPersonaPresence,
   syncAllHarnesses,
   formatSyncReport,
 };
