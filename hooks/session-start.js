@@ -21,6 +21,8 @@ const {
   STORE_DIGEST_MAX_TOKENS,
   readStore,
   detectSparkConfig,
+  readVibesContext,
+  readCrewPeerStores,
   formatStoreDigest,
 } = require('./store');
 const {
@@ -87,18 +89,23 @@ function buildSessionStartContext(input = {}, env = process.env) {
   let text = formatEnsembleRules(rules(level, persona), ensembleInfo);
 
   try {
-    const digest = formatStoreDigest(cwd, env, {
-      includeCrewPeers: ensembleInfo.isEnsembleLeader,
-      maxTokens: maxDigestTokens,
-    });
-    if (digest) {
-      text += '\n\n' + digest;
-    } else {
-      const spark = detectSparkConfig(cwd);
-      const sparkLine = spark.present
-        ? `Crew Spark (✦): ${spark.mode === 'spark' ? spark.path : `fallback ${spark.path}`}`
-        : 'Crew Spark (✦): none';
-      text += '\n\n' + sparkLine;
+    const spark = detectSparkConfig(cwd);
+    const vibes = readVibesContext(cwd);
+    const peerInfo = readCrewPeerStores(cwd);
+    const hasWorkspaceSignals =
+      Boolean(cfg) ||
+      spark.present ||
+      Boolean(vibes) ||
+      peerInfo.inboxPending > 0 ||
+      (ensembleInfo.isEnsembleLeader && Object.keys(peerInfo.peers).length > 0);
+    if (hasWorkspaceSignals) {
+      const digest = formatStoreDigest(cwd, env, {
+        includeCrewPeers: ensembleInfo.isEnsembleLeader,
+        maxTokens: maxDigestTokens,
+      });
+      if (digest) {
+        text += '\n\n' + digest;
+      }
     }
   } catch {
     // Best-effort compact store digest

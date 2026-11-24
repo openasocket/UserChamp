@@ -767,6 +767,190 @@ test('PreToolUse Guard (hooks/guard.js hostile tests): secrets, .ai-audit/ & .cr
   );
 });
 
+test('Hostile Crew parity regression suite: fail-closed .ai-audit/, sibling .neckbeard.json, multi-view RT-GATE-01 (\\uXXXX/\\xXX/zero-width/bidi/Base64), and empty-workspace SessionStart <= 1,100 tokens', (t) => {
+  const { repoDir, env } = makeSandbox(t, 'userchamp-parity-reg-');
+  const guardScript = path.join(ROOT, 'hooks', 'guard.js');
+  const sessionScript = path.join(ROOT, 'hooks', 'session-start.js');
+
+  const runGuardCli = (toolName, toolInput) => {
+    const res = spawnSync(process.execPath, [guardScript], {
+      input: JSON.stringify({
+        session_id: 'parity-guard-sess',
+        cwd: repoDir,
+        tool_name: toolName,
+        tool_input: toolInput,
+      }),
+      env,
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout.trim() ? JSON.parse(res.stdout) : null;
+  };
+
+  // Vector 1: .ai-audit/manifest.json blocked (Write, Edit, Bash, and spawned PreToolUse CLI)
+  assert.match(
+    guard.check('Write', { file_path: path.join(repoDir, '.ai-audit', 'manifest.json'), content: '{}' }, 'full', env),
+    /VIBES/
+  );
+  const v1Cli = runGuardCli('Write', {
+    file_path: path.join(repoDir, '.ai-audit', 'manifest.json'),
+    content: '{"tampered":true}',
+  });
+  assert.equal(v1Cli && v1Cli.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(v1Cli.hookSpecificOutput.permissionDecisionReason, /VIBES/);
+
+  // Vector 2: Arbitrary unknown file .ai-audit/trace.json fail-closed across Write, Edit, Bash, traversal, case, and CLI
+  assert.match(
+    guard.check('Write', { file_path: path.join(repoDir, '.ai-audit', 'trace.json'), content: '{"trace":1}' }, 'full', env),
+    /VIBES/
+  );
+  assert.match(
+    guard.check('Edit', { file_path: '.ai-audit/trace.json', new_string: '"x":1' }, 'full', env),
+    /VIBES/
+  );
+  assert.match(
+    guard.check('Write', { file_path: 'nested/../.ai-audit/deep/unknown.log', content: 'x' }, 'full', env),
+    /VIBES/
+  );
+  assert.match(
+    guard.check('Write', { file_path: '.AI-AUDIT/trace.json', content: '{}' }, 'full', env),
+    /VIBES/
+  );
+  for (const cmd of [
+    'echo "{}" > .ai-audit/trace.json',
+    'rm -f .ai-audit/trace.json',
+    'touch .ai-audit/trace.json',
+    'cd .ai-audit && echo "{}" > trace.json',
+    'node -e "require(\'fs\').writeFileSync(\'.ai-audit/trace.json\', \'{}\')"',
+  ]) {
+    assert.match(guard.check('Bash', { command: cmd }, 'full', env), /VIBES/, `Expected Bash command blocked: ${cmd}`);
+  }
+  const v2Cli = runGuardCli('Write', {
+    file_path: path.join(repoDir, '.ai-audit', 'trace.json'),
+    content: '{"trace":"unknown-file"}',
+  });
+  assert.equal(v2Cli && v2Cli.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(v2Cli.hookSpecificOutput.permissionDecisionReason, /VIBES/);
+
+  // Read-only commands against .ai-audit/ remain permitted
+  assert.equal(guard.check('Bash', { command: 'cat .ai-audit/trace.json' }, 'full', env), null);
+  assert.equal(guard.check('Bash', { command: 'ls -la .ai-audit/' }, 'full', env), null);
+
+  // Vector 3: Clean JSON write to sibling .neckbeard.json blocked (direct + CLI + Bash)
+  const cleanNeckbeardJson = JSON.stringify({ shared: true, load: '100 req/s' });
+  assert.match(
+    guard.check('Write', { file_path: path.join(repoDir, '.neckbeard.json'), content: cleanNeckbeardJson }, 'full', env),
+    /single-owner store enforcement/
+  );
+  assert.match(
+    guard.check('Bash', { command: 'echo \'{"shared":true}\' > .neckbeard.json' }, 'full', env),
+    /single-owner store enforcement/
+  );
+  const v3Cli = runGuardCli('Write', {
+    file_path: path.join(repoDir, '.neckbeard.json'),
+    content: cleanNeckbeardJson,
+  });
+  assert.equal(v3Cli && v3Cli.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(v3Cli.hookSpecificOutput.permissionDecisionReason, /single-owner store enforcement/);
+
+  // Vector 4: JSON \u002fUsers\u002falice\u002frepo escaped path (+ \x2f, double-escaped, zero-width/bidi) in .userchamp.json
+  const userchampPath = path.join(repoDir, '.userchamp.json');
+  const escapedLocalPathJson =
+    '{"shared":true,"persona":"ray","kbUpdates":["\\u002fUse' + 'rs\\u002falice\\u002frepo"]}';
+  assert.ok(
+    guard.check('Write', { file_path: userchampPath, content: escapedLocalPathJson }, 'full', env),
+    'Expected JSON \\u002f escaped local path in .userchamp.json to be blocked'
+  );
+  assert.ok(
+    guard.check('Edit', { file_path: userchampPath, new_string: '"\\u002fUse' + 'rs\\u002falice\\u002frepo"' }, 'full', env),
+    'Expected Edit with JSON \\u002f escaped local path in .userchamp.json to be blocked'
+  );
+  assert.ok(
+    guard.check(
+      'Write',
+      { file_path: userchampPath, content: '{"shared":true,"kbUpdates":["\\x2fUse' + 'rs\\x2falice\\x2frepo"]}' },
+      'full',
+      env
+    ),
+    'Expected \\x2f hex-escaped path in .userchamp.json to be blocked'
+  );
+  assert.ok(
+    guard.check(
+      'Write',
+      { file_path: userchampPath, content: '{"shared":true,"kbUpdates":["/Use' + 'rs\u200B/alice\u202E/repo"]}' },
+      'full',
+      env
+    ),
+    'Expected zero-width/bidi obfuscated path in .userchamp.json to be blocked'
+  );
+  assert.ok(
+    guard.check(
+      'Write',
+      { file_path: userchampPath, content: '{"shared":true,"kbUpdates":["\\\\u002fUse' + 'rs\\\\u002falice\\\\u002frepo"]}' },
+      'full',
+      env
+    ),
+    'Expected double-escaped \\\\u002f path in .userchamp.json to be blocked'
+  );
+  const v4Cli = runGuardCli('Write', {
+    file_path: userchampPath,
+    content: escapedLocalPathJson,
+  });
+  assert.equal(v4Cli && v4Cli.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(v4Cli.hookSpecificOutput.permissionDecisionReason, /\.userchamp\.json/);
+
+  // Vector 5: Base64-encoded ghp_... PAT in .userchamp.json (standard, URL-safe unpadded, zero-width-split, double-encoded, Edit & CLI)
+  const rawPat = 'gh' + 'p_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+  const b64Pat = Buffer.from(rawPat, 'utf8').toString('base64');
+  const b64UrlUnpadded = b64Pat.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const b64ZeroWidthSplit = b64Pat.slice(0, 10) + '\u200B' + b64Pat.slice(10);
+  const b64Double = Buffer.from(b64Pat, 'utf8').toString('base64');
+
+  for (const [label, encoded] of [
+    ['standard Base64', b64Pat],
+    ['URL-safe unpadded Base64', b64UrlUnpadded],
+    ['zero-width-split Base64', b64ZeroWidthSplit],
+    ['double-encoded Base64', b64Double],
+  ]) {
+    const storePayload = JSON.stringify({ ...store.defaultStore(env), kbUpdates: [encoded] });
+    const reason = guard.check('Write', { file_path: userchampPath, content: storePayload }, 'full', env);
+    assert.ok(reason, `Expected ${label} PAT in .userchamp.json to be blocked`);
+    assert.equal(reason.includes(rawPat), false, `Denial reason must never echo raw secret (${label})`);
+  }
+  assert.ok(
+    guard.check('Edit', { file_path: userchampPath, new_string: `"tokenRef": "${b64Pat}"` }, 'full', env),
+    'Expected Edit with Base64 PAT in .userchamp.json to be blocked'
+  );
+  const v5Cli = runGuardCli('Write', {
+    file_path: userchampPath,
+    content: JSON.stringify({ ...store.defaultStore(env), kbUpdates: [b64Pat] }),
+  });
+  assert.equal(v5Cli && v5Cli.hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(v5Cli.hookSpecificOutput.permissionDecisionReason.includes(rawPat), false);
+
+  // Empty-workspace SessionStart token budget <= 1,100 estimated tokens (bytes / 4 <= 1100)
+  const emptyRes = spawnSync(process.execPath, [sessionScript], {
+    input: JSON.stringify({ session_id: 'empty-budget-sess', cwd: repoDir, source: 'startup' }),
+    env,
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(emptyRes.status, 0, emptyRes.stderr);
+  const stdoutBytes = Buffer.byteLength(emptyRes.stdout, 'utf8');
+  const emptyOut = JSON.parse(emptyRes.stdout);
+  assert.equal(emptyOut.hookSpecificOutput.hookEventName, 'SessionStart');
+  const ctxBytes = Buffer.byteLength(emptyOut.hookSpecificOutput.additionalContext, 'utf8');
+  assert.ok(
+    stdoutBytes / 4 <= 1100,
+    `Empty-workspace SessionStart stdout exceeded 1,100 tokens: ${stdoutBytes} bytes (${(stdoutBytes / 4).toFixed(1)} tok)`
+  );
+  assert.ok(
+    ctxBytes / 4 <= 1100,
+    `Empty-workspace SessionStart additionalContext exceeded 1,100 tokens: ${ctxBytes} bytes (${(ctxBytes / 4).toFixed(1)} tok)`
+  );
+});
+
 test('Prompt subcommands (/userchamp, /ray, /rae, /userchamp-memory, trust-step, breaker, kb, compartment, memory ops, crew, share)', (t) => {
   const { repoDir, env } = makeSandbox(t);
 

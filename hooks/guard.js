@@ -26,7 +26,12 @@ const {
   USERCHAMP_FILE,
   RAINMAKER_INBOX_FILE,
   INBOX_MAX_LINE_BYTES,
-  SENSITIVE_TEXT,
+  stripInvisibleChars,
+  normalizeUnicodeForScan,
+  decodePathUnicodeEscapes,
+  decodeUrlPercent,
+  buildInspectionViews,
+  findSensitiveMatchDetailed,
   scanRegulatedData,
   detectPromptInjection,
   checkUserchampJson,
@@ -38,14 +43,14 @@ const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 
 const SECRETS = [
   ['private key', /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/],
-  ['AWS access key', /\b(?:AKIA|ASIA)(?![A-Z0-9]*EXAMPLE)[A-Z0-9]{16}\b/],
-  ['GitHub token', /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})\b/],
-  ['Slack token', /\bxox[abprs]-[A-Za-z0-9-]{10,}/],
-  ['Stripe live key', /\b(?:sk|rk)_live_[A-Za-z0-9]{20,}/],
+  ['AWS access key', /\b(?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|APKA|AROA|ASCA)(?![A-Z0-9]*EXAMPLE)[A-Z0-9]{16}\b/],
+  ['GitHub token', /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/],
+  ['Slack token', /\b(?:xox[abpors]-[A-Za-z0-9-]{10,}|xapp-\d-[A-Za-z0-9-]{10,})/],
+  ['Stripe live key', /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}/],
   ['Google API key', /\bAIza[0-9A-Za-z_-]{35}\b/],
-  ['Anthropic API key', /\bsk-ant-[A-Za-z0-9_-]{20,}/],
-  ['OpenAI API key', /\bsk-(?:proj-)?[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]+/],
-  ['npm token', /\bnpm_[A-Za-z0-9]{36}\b/],
+  ['Anthropic API key', /\bsk-ant-(?:api\d{2}-)?[A-Za-z0-9_-]{16,}/],
+  ['OpenAI API key', /\bsk-(?:(?:proj|svcacct|admin)-)?[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]+/],
+  ['npm token', /\bnpm_[A-Za-z0-9]{20,}\b/],
 ];
 
 const GENERIC_SECRET = /\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*["'`]([^"'`\s]{12,})["'`]/i;
@@ -77,28 +82,6 @@ const UNSAFE_SHELL = [
   ],
 ];
 
-// Immutable VIBES provenance artifacts under .ai-audit/.
-const VIBES_IMMUTABLE_PATH =
-  /(?:^|\/)\.ai-audit\/(?:manifest\.json|annotations\.jsonl|audit\.db[^/]*|\.session_state\.json|\.pending[^/]*|(?:blobs|attestations|incidents|evidence|wal)(?:\/|$))/;
-
-const VIBES_TAMPER_SHELL = new RegExp(
-  [
-    '\\b(?:rm|rmdir|unlink|mv|cp|truncate|dd|shred|tee)\\b[^\\n;&|]*[\\s/"\'`]\\.ai-audit(?:\\/(?:manifest\\.json|annotations\\.jsonl|audit\\.db[^\\s;&|"\'`]*|\\.session_state\\.json|\\.pending[^\\s;&|"\'`]*|(?:blobs|attestations|incidents|evidence|wal)(?:\\/[^\\s;&|"\'`]*)?)?)?(?=\\s|$|[;&|"\'`])',
-    '(?:1|2|&)?>>?\\s*[\'"]?(?:[^\\s;&|\'"]*\\/)?\\.ai-audit\\/(?:manifest\\.json|annotations\\.jsonl|audit\\.db[^\\s;&|"\'`]*|\\.session_state\\.json|\\.pending[^\\s;&|"\'`]*|(?:blobs|attestations|incidents|evidence|wal)(?:\\/[^\\s;&|"\'`]*)?)',
-    '\\bsed\\b[^\\n;&|]*(?:\\s-i(?:[^\\s;&|]*)?|\\s--in-place(?:=[^\\s;&|]*)?)[^\\n;&|]*[\\s/"\'`]\\.ai-audit\\/(?:manifest\\.json|annotations\\.jsonl|audit\\.db[^\\s;&|"\'`]*|\\.session_state\\.json|\\.pending[^\\s;&|"\'`]*|(?:blobs|attestations|incidents|evidence|wal)(?:\\/[^\\s;&|"\'`]*)?)',
-  ].join('|')
-);
-
-// Executive policy file owned by Crew / HeadHoncho (strictly read-only to UserChamp).
-const CREW_CONFIG_PATH = /(?:^|\/)\.crew\.json$/;
-const CREW_CONFIG_TAMPER_SHELL = new RegExp(
-  [
-    '\\b(?:rm|rmdir|unlink|mv|cp|truncate|dd|shred|tee)\\b[^\\n;&|]*[\\s/"\'`]\\.crew\\.json(?=\\s|$|[;&|"\'`])',
-    '(?:1|2|&)?>>?\\s*[\'"]?(?:[^\\s;&|\'"]*\\/)?\\.crew\\.json(?=\\s|$|[;&|"\'`])',
-    '\\bsed\\b[^\\n;&|]*(?:\\s-i(?:[^\\s;&|]*)?|\\s--in-place(?:=[^\\s;&|]*)?)[^\\n;&|]*[\\s/"\'`]\\.crew\\.json(?=\\s|$|[;&|"\'`])',
-  ].join('|')
-);
-
 // Sibling single-owner Crew stores (all 12 non-UserChamp personas).
 const SIBLING_STORE_MAP = Object.entries(CREW_STORE_FILES)
   .filter(([id]) => id !== 'userchamp')
@@ -121,35 +104,301 @@ function lineOf(text, index) {
   return String(text || '').slice(0, index).split('\n').length;
 }
 
-function normalizePosix(p) {
-  return path.posix.normalize(String(p || '').replace(/\\/g, '/').trim());
+function extractToolFilePath(input) {
+  const i = input || {};
+  return String(
+    i.file_path || i.path || i.filePath || i.notebook_path || i.target_file || ''
+  ).trim();
+}
+
+function normalizePosix(p, basePosix = '') {
+  const cleaned = stripInvisibleChars(String(p || ''))
+    .trim()
+    .replace(/^['"`]+|['"`]+$/g, '');
+  if (!cleaned) return '';
+  const decoded = normalizeUnicodeForScan(decodeUrlPercent(decodePathUnicodeEscapes(cleaned)))
+    .replace(/\\/g, '/');
+  if (!decoded) return '';
+  if (basePosix && !decoded.startsWith('/') && !/^[A-Za-z]:\//.test(decoded)) {
+    return path.posix.normalize(path.posix.join(basePosix, decoded));
+  }
+  return path.posix.normalize(decoded);
+}
+
+// Hardens segment comparisons against case-folding, Windows ADS (:stream / ::$DATA), and trailing dots/spaces.
+function canonicalSegment(seg) {
+  return String(seg || '')
+    .split(':')[0]
+    .replace(/[. ]+$/, '')
+    .toLowerCase();
+}
+
+function hasAuditSegment(normPath) {
+  if (!normPath) return false;
+  return normPath
+    .split('/')
+    .filter(Boolean)
+    .some((seg) => canonicalSegment(seg) === '.ai-audit');
+}
+
+function hasCrewConfigSegment(normPath) {
+  if (!normPath) return false;
+  return normPath
+    .split('/')
+    .filter(Boolean)
+    .some((seg) => canonicalSegment(seg) === '.crew.json');
 }
 
 function findSensitiveInText(text) {
-  const s = String(text || '');
-  SENSITIVE_TEXT.lastIndex = 0;
-  const m = SENSITIVE_TEXT.exec(s);
-  SENSITIVE_TEXT.lastIndex = 0;
-  return m ? m[0] : null;
+  return findSensitiveMatchDetailed(text);
+}
+
+function hasUntrustedMarker(text) {
+  for (const view of buildInspectionViews(text)) {
+    if (UNTRUSTED_MARKER_RE.test(view.text)) return true;
+  }
+  return false;
+}
+
+function splitShellSegments(command) {
+  const segments = [];
+  let cur = '';
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  const s = String(command || '');
+
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && !inSingle) {
+      cur += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      cur += ch;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      cur += ch;
+      continue;
+    }
+    if (!inSingle && !inDouble) {
+      if (ch === ';' || ch === '\n') {
+        if (cur.trim()) segments.push(cur.trim());
+        cur = '';
+        continue;
+      }
+      if ((ch === '&' && s[i + 1] === '&') || (ch === '|' && s[i + 1] === '|')) {
+        if (cur.trim()) segments.push(cur.trim());
+        cur = '';
+        i += 1;
+        continue;
+      }
+      if (ch === '|' && s[i - 1] !== '>') {
+        if (cur.trim()) segments.push(cur.trim());
+        cur = '';
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  if (cur.trim()) segments.push(cur.trim());
+  return segments;
+}
+
+function tokenizeShellSegment(segment) {
+  const tokens = [];
+  const re = /"((?:\\.|[^"\\])*)"|'([^']*)'|(\S+)/g;
+  let m;
+  while ((m = re.exec(segment)) !== null) {
+    if (m[1] !== undefined) tokens.push(m[1]);
+    else if (m[2] !== undefined) tokens.push(m[2]);
+    else if (m[3] !== undefined) tokens.push(m[3]);
+  }
+  return tokens;
+}
+
+function extractRedirectTargets(segment) {
+  const targets = [];
+  const re = /(?:^|[\s;|&])(?:\d|&)?>>?\|?\s*(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/g;
+  let m;
+  while ((m = re.exec(segment)) !== null) {
+    const target = m[1] || m[2] || m[3] || '';
+    if (target && target !== '/dev/null' && !target.startsWith('&')) {
+      targets.push(target);
+    }
+  }
+  return targets;
+}
+
+function extractInlineScriptWriteTargets(segment, tokens = []) {
+  const targets = [];
+  const hasScriptWrite =
+    /\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?|unlink(?:Sync)?|rm(?:Sync)?|rmdir(?:Sync)?|rename(?:Sync)?|truncate(?:Sync)?|createWriteStream|shutil\.rmtree|os\.remove|os\.unlink|os\.rename|Path\([^)]+\)\.(?:write_text|write_bytes|unlink)|open\s*\([^)]*['"][wax+]+['"])/i.test(
+      segment
+    );
+  if (!hasScriptWrite) return targets;
+
+  const sources = [segment, ...tokens];
+  const quoteRegexes = [/'([^'\r\n]{2,240})'/g, /"([^"\r\n]{2,240})"/g];
+  for (const src of sources) {
+    for (const re of quoteRegexes) {
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(src)) !== null) {
+        const candidate = m[1];
+        if (
+          /\.ai-audit/i.test(candidate) ||
+          /\.crew\.json/i.test(candidate) ||
+          candidate.endsWith('.json') ||
+          candidate.endsWith('.jsonl') ||
+          candidate.includes('/memory/') ||
+          candidate.includes('learned-skills')
+        ) {
+          targets.push(candidate);
+        }
+      }
+      re.lastIndex = 0;
+    }
+  }
+  return targets;
+}
+
+function extractBashMutationTargets(command) {
+  const segments = splitShellSegments(command);
+  const mutatedPaths = [];
+  let simCwd = '';
+
+  const pushTarget = (rawTarget) => {
+    if (!rawTarget || rawTarget === '-' || rawTarget === '/dev/null') return;
+    const norm = normalizePosix(rawTarget, simCwd);
+    if (norm) mutatedPaths.push(norm);
+  };
+
+  for (const seg of segments) {
+    const tokens = tokenizeShellSegment(seg);
+    if (tokens.length === 0) continue;
+
+    let idx = 0;
+    while (
+      idx < tokens.length &&
+      (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]) ||
+        tokens[idx] === 'sudo' ||
+        tokens[idx] === 'env' ||
+        tokens[idx] === 'command')
+    ) {
+      idx += 1;
+    }
+    const cmd = path.posix.basename(String(tokens[idx] || '').replace(/\\/g, '/'));
+    const args = tokens.slice(idx + 1);
+
+    if (cmd === 'cd' && args[0]) {
+      simCwd = normalizePosix(args[0], simCwd);
+      continue;
+    }
+
+    for (const redir of extractRedirectTargets(seg)) {
+      pushTarget(redir);
+    }
+
+    for (const scriptTarget of extractInlineScriptWriteTargets(seg, tokens)) {
+      pushTarget(scriptTarget);
+    }
+
+    const nonFlagArgs = [];
+    for (let a = 0; a < args.length; a++) {
+      const tok = args[a];
+      if (/^(?:\d|&)?>>?\|?$/.test(tok)) {
+        a += 1;
+        continue;
+      }
+      if (/^(?:\d|&)?>>?\|?/.test(tok)) {
+        continue;
+      }
+      if (tok === '--') {
+        nonFlagArgs.push(...args.slice(a + 1));
+        break;
+      }
+      if (!tok.startsWith('-')) nonFlagArgs.push(tok);
+    }
+
+    if (
+      cmd === 'rm' ||
+      cmd === 'rmdir' ||
+      cmd === 'unlink' ||
+      cmd === 'mv' ||
+      cmd === 'truncate' ||
+      cmd === 'shred' ||
+      cmd === 'touch' ||
+      cmd === 'chmod' ||
+      cmd === 'chown' ||
+      cmd === 'chattr' ||
+      cmd === 'tee' ||
+      cmd === 'sponge'
+    ) {
+      for (const arg of nonFlagArgs) pushTarget(arg);
+    } else if (cmd === 'cp' || cmd === 'install' || cmd === 'ln') {
+      const tIdx = args.findIndex((a) => a === '-t' || a === '--target-directory');
+      if (tIdx >= 0 && args[tIdx + 1]) pushTarget(args[tIdx + 1]);
+      if (nonFlagArgs.length >= 2) {
+        pushTarget(nonFlagArgs[nonFlagArgs.length - 1]);
+      } else if (nonFlagArgs.length === 1) {
+        pushTarget(nonFlagArgs[0]);
+      }
+    } else if (cmd === 'dd') {
+      for (const arg of args) {
+        if (arg.startsWith('of=')) pushTarget(arg.slice(3));
+      }
+    } else if (cmd === 'sed' || cmd === 'perl' || cmd === 'ruby') {
+      const hasInPlace = args.some(
+        (a) => a === '-i' || a.startsWith('-i') || a === '--in-place' || a.startsWith('--in-place=')
+      );
+      if (hasInPlace) {
+        for (const arg of nonFlagArgs) pushTarget(arg);
+      }
+    } else if (cmd === 'git') {
+      const sub = args[0] || '';
+      if (sub === 'rm' || sub === 'mv' || sub === 'clean' || sub === 'checkout' || sub === 'restore') {
+        for (const arg of nonFlagArgs.slice(1)) pushTarget(arg);
+      }
+    } else if (cmd === 'sqlite3') {
+      const hasSqlWrite = /\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|REPLACE|VACUUM|CREATE|TRUNCATE)\b/i.test(seg);
+      if (hasSqlWrite) {
+        for (const arg of nonFlagArgs) pushTarget(arg);
+      }
+    }
+  }
+
+  return mutatedPaths;
 }
 
 function findVibesTamper(tool, input) {
   const i = input || {};
   if (tool === 'Bash') {
-    const rawCmd = String(i.command || '');
-    const normCmd = rawCmd.replace(/[^\s;&|"'`<>]*\.ai-audit(?:\/[^\s;&|"'`<>]*)*/g, (m) => {
-      const normalized = normalizePosix(m);
-      return m.endsWith('/') && !normalized.endsWith('/') ? `${normalized}/` : normalized;
-    });
-    const m = VIBES_TAMPER_SHELL.exec(normCmd);
-    if (m) return { where: 'this command', line: lineOf(normCmd, m.index) };
+    const rawCmd = String(i.command || i.cmd || '');
+    if (!rawCmd) return null;
+    const targets = extractBashMutationTargets(rawCmd);
+    for (const target of targets) {
+      if (hasAuditSegment(target)) {
+        const idx = rawCmd.toLowerCase().indexOf('.ai-audit');
+        return { where: target, line: idx >= 0 ? lineOf(rawCmd, idx) : 1 };
+      }
+    }
     return null;
   }
   if (FILE_TOOLS.has(tool)) {
-    const rawPath = String(i.file_path || i.notebook_path || '');
+    const rawPath = extractToolFilePath(i);
     if (!rawPath) return null;
     const norm = normalizePosix(rawPath);
-    if (VIBES_IMMUTABLE_PATH.test(norm) || /(?:^|\/)\.ai-audit\/?$/.test(norm)) {
+    if (hasAuditSegment(norm)) {
       return { where: rawPath, line: 1 };
     }
   }
@@ -159,17 +408,22 @@ function findVibesTamper(tool, input) {
 function findCrewConfigTamper(tool, input) {
   const i = input || {};
   if (tool === 'Bash') {
-    const rawCmd = String(i.command || '');
-    const normCmd = rawCmd.replace(/[^\s;&|"'`<>]*\.crew\.json\b[^\s;&|"'`<>]*/g, (m) => normalizePosix(m));
-    const m = CREW_CONFIG_TAMPER_SHELL.exec(normCmd);
-    if (m) return { where: 'this command', line: lineOf(normCmd, m.index) };
+    const rawCmd = String(i.command || i.cmd || '');
+    if (!rawCmd) return null;
+    const targets = extractBashMutationTargets(rawCmd);
+    for (const target of targets) {
+      if (hasCrewConfigSegment(target)) {
+        const idx = rawCmd.toLowerCase().indexOf('.crew.json');
+        return { where: target, line: idx >= 0 ? lineOf(rawCmd, idx) : 1 };
+      }
+    }
     return null;
   }
   if (FILE_TOOLS.has(tool)) {
-    const rawPath = String(i.file_path || i.notebook_path || '');
+    const rawPath = extractToolFilePath(i);
     if (!rawPath) return null;
     const norm = normalizePosix(rawPath);
-    if (CREW_CONFIG_PATH.test(norm)) {
+    if (hasCrewConfigSegment(norm)) {
       return { where: rawPath, line: 1 };
     }
   }
@@ -177,15 +431,30 @@ function findCrewConfigTamper(tool, input) {
 }
 
 function findSecret(text, level) {
-  const s = String(text || '');
-  for (const [kind, re] of SECRETS) {
-    const m = re.exec(s);
-    if (m) return { kind, line: lineOf(s, m.index) };
+  const views = buildInspectionViews(text);
+  for (const view of views) {
+    for (const [kind, re] of SECRETS) {
+      const m = re.exec(view.text);
+      if (m) {
+        return {
+          kind: view.kind === 'raw' ? kind : `${kind} (${view.kind} view)`,
+          line: view.kind === 'raw' ? lineOf(view.text, m.index) : 1,
+          view: view.kind,
+        };
+      }
+    }
   }
   if (level === 'paranoid') {
-    const m = GENERIC_SECRET.exec(s);
-    if (m && !PLACEHOLDER.test(m[1])) {
-      return { kind: 'credential assigned a literal value', line: lineOf(s, m.index) };
+    for (const view of views) {
+      if (view.kind === 'base64') continue;
+      const m = GENERIC_SECRET.exec(view.text);
+      if (m && !PLACEHOLDER.test(m[1])) {
+        return {
+          kind: 'credential assigned a literal value',
+          line: view.kind === 'raw' ? lineOf(view.text, m.index) : 1,
+          view: view.kind,
+        };
+      }
     }
   }
   return null;
@@ -271,15 +540,16 @@ function classifyMemoryTarget(rawPath, env = process.env) {
 }
 
 function isUserchampStorePath(normPath) {
-  return /(?:^|\/)\.userchamp\.json$/.test(normPath) || /(?:^|\/)userchamp\/projects\/[^/]+\.json$/.test(normPath);
+  const base = canonicalSegment(path.posix.basename(normPath));
+  return base === '.userchamp.json' || /(?:^|\/)userchamp\/projects\/[^/]+\.json$/i.test(normPath);
 }
 
 function isRainmakerInboxPath(normPath) {
-  return /(?:^|\/)\.rainmaker-inbox\.jsonl$/.test(normPath);
+  return canonicalSegment(path.posix.basename(normPath)) === '.rainmaker-inbox.jsonl';
 }
 
 function findSiblingStoreTarget(normPath) {
-  const base = path.posix.basename(normPath);
+  const base = canonicalSegment(path.posix.basename(normPath));
   if (Object.prototype.hasOwnProperty.call(SIBLING_STORE_MAP, base)) {
     return { fileName: base, owner: SIBLING_STORE_MAP[base] };
   }
@@ -287,15 +557,10 @@ function findSiblingStoreTarget(normPath) {
 }
 
 function findBashStoreTamper(rawCmd) {
-  const normCmd = String(rawCmd || '').replace(/[^\s;&|"'`<>]*\.[a-z]+\.json\b[^\s;&|"'`<>]*/g, (m) => normalizePosix(m));
-  for (const [fileName, owner] of Object.entries(SIBLING_STORE_MAP)) {
-    const escaped = fileName.replace(/\./g, '\\.');
-    const re = new RegExp(
-      `(?:\\b(?:rm|rmdir|unlink|mv|cp|truncate|dd|shred|tee)\\b[^\\n;&|]*[\\s/"'\`]${escaped}(?=\\s|$|[;&|"'\`])|(?:1|2|&)?>>?\\s*['"]?(?:[^\\s;&|'"]*\\/)?${escaped}(?=\\s|$|[;&|"'\`])|\\bsed\\b[^\\n;&|]*(?:\\s-i(?:[^\\s;&|]*)?|\\s--in-place(?:=[^\\s;&|]*)?)[^\\n;&|]*[\\s/"'\`]${escaped}(?=\\s|$|[;&|"'\`]))`
-    );
-    if (re.test(normCmd)) {
-      return { fileName, owner };
-    }
+  const targets = extractBashMutationTargets(rawCmd);
+  for (const target of targets) {
+    const sibling = findSiblingStoreTarget(target);
+    if (sibling) return sibling;
   }
   return null;
 }
@@ -316,7 +581,7 @@ function checkInboxText(text, tool, level) {
 
   const sensitive = findSensitiveInText(text);
   if (sensitive) {
-    return `userchamp blocked this ${tool} to ${RAINMAKER_INBOX_FILE}: contains sensitive value, URL, internal hostname, IP, email, or absolute local path ("${sensitive.slice(0, 24)}...").`;
+    return `userchamp blocked this ${tool} to ${RAINMAKER_INBOX_FILE}: contains sensitive value, URL, internal hostname, IP, email, or absolute local path (detected in ${sensitive.view} view).`;
   }
 
   const reg = scanRegulatedData(text);
@@ -346,7 +611,7 @@ function checkUserchampStoreMutation(text, tool, level, env) {
   }
 
   // Anti-Memory-Poisoning Gate on .userchamp.json
-  if (UNTRUSTED_MARKER_RE.test(text)) {
+  if (hasUntrustedMarker(text)) {
     return `userchamp blocked this ${tool} to ${USERCHAMP_FILE}: untrusted external/event/cross-effort wrapper tags cannot enter ${USERCHAMP_FILE} or mutate memory configuration.`;
   }
   if (env && env.USERCHAMP_UNTRUSTED_CONTEXT === '1' && RAW_MEMORY_FIELD_RE.test(text)) {
@@ -380,7 +645,7 @@ function checkUserchampStoreMutation(text, tool, level, env) {
   // Edit / MultiEdit / NotebookEdit checks on .userchamp.json
   const sensitive = findSensitiveInText(text);
   if (sensitive) {
-    return `userchamp blocked this ${tool} to ${USERCHAMP_FILE}: contains sensitive value, URL, internal hostname, IP, email, or absolute local path ("${sensitive.slice(0, 24)}...").`;
+    return `userchamp blocked this ${tool} to ${USERCHAMP_FILE}: contains sensitive value, URL, internal hostname, IP, email, or absolute local path (detected in ${sensitive.view} view).`;
   }
   const reg = scanRegulatedData(text);
   if (reg.detected) {
@@ -406,7 +671,7 @@ function checkMemoryTargetMutation(text, tool, memTarget, where, env) {
     if (env && env.USERCHAMP_UNTRUSTED_CONTEXT === '1') {
       return `userchamp blocked this ${tool} to ${where}: Anti-Memory-Poisoning Gate blocks mutating preferences or learned-skills while USERCHAMP_UNTRUSTED_CONTEXT=1.`;
     }
-    if (UNTRUSTED_MARKER_RE.test(text)) {
+    if (hasUntrustedMarker(text)) {
       return `userchamp blocked this ${tool} to ${where}: Anti-Memory-Poisoning Gate blocks payloads carrying untrusted external/event/cross-effort markers from mutating preferences or learned-skills.`;
     }
     if (UNTRUSTED_PROVENANCE_RE.test(text)) {
@@ -459,7 +724,7 @@ function checkMemoryTargetMutation(text, tool, memTarget, where, env) {
   // 3. Universal Censorship + Regulated Data + JSONL line framing on $CREW_CONFIG_DIR memory files
   const sensitive = findSensitiveInText(text);
   if (sensitive) {
-    return `userchamp blocked this ${tool} to ${where}: contains sensitive value, URL, internal hostname, IP, email, or absolute local path ("${sensitive.slice(0, 24)}...").`;
+    return `userchamp blocked this ${tool} to ${where}: contains sensitive value, URL, internal hostname, IP, email, or absolute local path (detected in ${sensitive.view} view).`;
   }
   const regData = scanRegulatedData(text);
   if (regData.detected) {
@@ -498,12 +763,12 @@ function check(tool, input, level, env = process.env) {
   if (level !== 'full' && level !== 'paranoid') return null;
   if (!tool || !GUARDED_TOOLS.has(tool)) return null;
 
-  // 1. Read-Only VIBES .ai-audit/ Write-Protection
+  // 1. Read-Only VIBES .ai-audit/ Write-Protection (fail-closed on ALL files under .ai-audit/)
   const vibes = findVibesTamper(tool, input);
   if (vibes) {
     return (
       `userchamp blocked this ${tool}: it modifies or deletes an immutable VIBES provenance or evidence artifact (${vibes.where}, line ${vibes.line}). ` +
-      'Files under .ai-audit/ (manifest.json, annotations.jsonl, audit.db, .session_state.json, blobs/, attestations/, incidents/, evidence/, wal/) are read-only audit records.'
+      'All paths under .ai-audit/ are strictly read-only audit records (fail-closed).'
     );
   }
 
@@ -515,7 +780,7 @@ function check(tool, input, level, env = process.env) {
     );
   }
 
-  const rawPath = FILE_TOOLS.has(tool) ? String((input && (input.file_path || input.notebook_path)) || '') : '';
+  const rawPath = FILE_TOOLS.has(tool) ? extractToolFilePath(input) : '';
   const normPath = rawPath ? normalizePosix(rawPath) : '';
   const text = String(payload(tool, input) || '');
 
@@ -557,7 +822,7 @@ function check(tool, input, level, env = process.env) {
     if (
       mentionsProtectedTier1 &&
       isMutatingBash &&
-      ((env && env.USERCHAMP_UNTRUSTED_CONTEXT === '1') || UNTRUSTED_MARKER_RE.test(text))
+      ((env && env.USERCHAMP_UNTRUSTED_CONTEXT === '1') || hasUntrustedMarker(text))
     ) {
       return 'userchamp blocked this Bash command: Anti-Memory-Poisoning Gate forbids mutating preferences.jsonl or learned-skills/ from untrusted context.';
     }
