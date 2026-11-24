@@ -47,7 +47,7 @@ Implement the zero-dependency Node.js core libraries under `hooks/`: shared sess
   - Verify `hooks/store.js` loads cleanly via `node -e "const s = require('./hooks/store'); console.log(Object.keys(s).length)"`.
   - _Completed:_ Implemented zero-dependency `hooks/store.js` (50 exports) with strict `SENSITIVE_TEXT` + Luhn PCI / CMMC / HIPAA / FinSec scanning, `INV-DC-10` copy-lock check, `<untrusted_external_human_data>` / `<untrusted_cross_effort_data>` wrapping & wire-tag neutralization, prompt-injection detection, 3-Step Outbound Trust Ladder + Crisis Circuit Breaker, `.userchamp.json` persistence/sharing, lock-free `< 4096B` LF-only `.rainmaker-inbox.jsonl` deduplicated writer, read-only `detectSparkConfig`/`readVibesContext`, all 3 canonical wire envelopes, and `<= 800`-token `formatStoreDigest` (`STORE_OK`).
 
-- [ ] Implement `hooks/memory.js` — Unified `$CREW_CONFIG_DIR` (`~/.config/crew`) 3-Tier Memory & Self-Improvement Engine:
+- [x] Implement `hooks/memory.js` — Unified `$CREW_CONFIG_DIR` (`~/.config/crew`) 3-Tier Memory & Self-Improvement Engine:
   - **Canonical `$CREW_CONFIG_DIR` Path Resolution (`resolveMemoryPaths({ env, classification, enclaveId, teamSlug })`):**
     - Uses `crewConfigDir(env)` (`env.CREW_CONFIG_DIR || path.join(configBase(env), 'crew')`). NEVER writes to `~/.config/userchamp/` or embeds raw memory buckets inside `.userchamp.json`.
     - Commercial (`classification === 'commercial'` and no `enclaveId`):
@@ -82,3 +82,4 @@ Implement the zero-dependency Node.js core libraries under `hooks/`: shared sess
   - **Transparent Human Control Inspector API:**
     - `inspectMemory(opts)`, `pinMemory(bucket, id, pinned, opts)`, `editMemory(bucket, id, patch, provenance, opts)`, `forgetMemory(bucket, id, opts)`, `resetMemory(bucketOrAll, opts)` (preserving pinned items unless `includePinned: true`).
   - Verify `hooks/memory.js` loads cleanly via `node -e "const m = require('./hooks/memory'); console.log(Object.keys(m).length)"`.
+  - _Completed:_ Implemented zero-dependency `hooks/memory.js` (42 exports) targeting canonical `$CREW_CONFIG_DIR` (`~/.config/crew`) 3-Tier Memory (`memory/agents/userchamp/`, `memory/teams/<team>/`, `memory/grpo-signals.jsonl`, and enclave-isolated `enclaves/<enclave-id>/...`) with `< 4096B` LF-only Unified Record Envelopes, all 4 Tier-1 buckets (`preferences` decay, `insights` `supersedes`, `learned-skills/<slug>.md` with traversal blocking, `dead-ends` `INV-15` hit tracking), Tier-2 `canon-truth.json` & `causal-graph.jsonl`, Anti-Memory-Poisoning Gate, Hard Compliance Compartment Wall, Deviation-Driven top-K injection (`<= 2000` default / `<= 2500` hard cap), Tier-3 passive GRPO scoring (`[-1.0, 2.0]`), and full human control inspector API (`MEMORY_OK`).
