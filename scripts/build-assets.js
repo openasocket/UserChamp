@@ -1,0 +1,832 @@
+#!/usr/bin/env node
+'use strict';
+// Zero-dependency pure Node.js visual brand asset generator for UserChamp (Rescue Ray / Rae).
+// Uses ONLY node:fs, node:path, and node:zlib.
+// Generates crisp vector SVGs, anti-aliased RGBA PNGs (via CRC32 + zlib.deflateSync),
+// and multi-resolution ICO favicons for both alter-egos (Rescue Ray & Rescue Rae)
+// in both Dual Adaptive themes:
+//   - Warm Hospitality Light (default): #FFFBF5 cream canvas, #1C1917 espresso ink,
+//     #D97706 warm amber lifebuoy/star, #0D9488 calm teal ring
+//   - Night-Shift Dark: #141210 obsidian slate, #FAF5EE warm ivory ink,
+//     #F59E0B amber glow, #2DD4BF teal highlight
+// Honors Didot C✦ / Crew✦ house typography harmony.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
+
+const ROOT = path.resolve(__dirname, '..');
+const ASSETS_DIR = path.join(ROOT, 'assets');
+const ICONS_DIR = path.join(ASSETS_DIR, 'icons');
+
+const THEMES = {
+  light: {
+    id: 'light',
+    name: 'Warm Hospitality Light',
+    canvas: '#FFFBF5',
+    surface: '#F7EFE3',
+    ringTrack: '#EFE4D4',
+    border: '#E5D5BF',
+    ink: '#1C1917',
+    muted: '#57534E',
+    amber: '#D97706',
+    amberHi: '#F59E0B',
+    amberDeep: '#B45309',
+    teal: '#0D9488',
+    tealHi: '#14B8A6',
+    tealDeep: '#0F766E',
+    rose: '#E11D48',
+    starFill: '#D97706',
+    starCore: '#FFFBF5',
+  },
+  dark: {
+    id: 'dark',
+    name: 'Night-Shift Dark',
+    canvas: '#141210',
+    surface: '#1F1B18',
+    ringTrack: '#2A2521',
+    border: '#3C352F',
+    ink: '#FAF5EE',
+    muted: '#A8A29E',
+    amber: '#F59E0B',
+    amberHi: '#FBBF24',
+    amberDeep: '#D97706',
+    teal: '#2DD4BF',
+    tealHi: '#5EEAD4',
+    tealDeep: '#14B8A6',
+    rose: '#FB7185',
+    starFill: '#F59E0B',
+    starCore: '#141210',
+  },
+};
+
+const VARIANTS = [
+  {
+    id: 'default',
+    suffix: '',
+    label: 'Rescue Ray / Rae',
+    shortLabel: 'RAY / RAE',
+    subtitle: 'Empathetic · Repro-Verified · Closed-Loop',
+    monogram: 'C✦',
+  },
+  {
+    id: 'ray',
+    suffix: '-ray',
+    label: 'Rescue Ray',
+    shortLabel: 'RESCUE RAY',
+    subtitle: 'Rescue Ray · Frontline Triage & Repro',
+    monogram: 'R✦',
+  },
+  {
+    id: 'rae',
+    suffix: '-rae',
+    label: 'Rescue Rae',
+    shortLabel: 'RESCUE RAE',
+    subtitle: 'Rescue Rae · Living KB & Churn Shield',
+    monogram: 'R✦',
+  },
+];
+
+// ---------------------------------------------------------------------------
+// Pure-Node CRC32, RGBA PNG Encoder & Multi-Resolution ICO Encoder
+// ---------------------------------------------------------------------------
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const typeBuf = Buffer.from(type, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const crcInput = Buffer.concat([typeBuf, data]);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(crcInput), 0);
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function encodePng(width, height, rgba) {
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // color type RGBA
+  ihdr[10] = 0; // compression
+  ihdr[11] = 0; // filter
+  ihdr[12] = 0; // interlace
+
+  const stride = width * 4;
+  const raw = Buffer.alloc((stride + 1) * height);
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * (stride + 1);
+    raw[rowOff] = 0; // filter type None
+    raw.set(rgba.subarray(y * stride, (y + 1) * stride), rowOff + 1);
+  }
+
+  const compressed = zlib.deflateSync(raw, { level: 6 });
+  return Buffer.concat([
+    signature,
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', compressed),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function encodeIco(entries) {
+  // entries: [{ width, height, pngBuffer }]
+  const count = entries.length;
+  const header = Buffer.alloc(6);
+  header.writeUInt16LE(0, 0); // reserved
+  header.writeUInt16LE(1, 2); // type 1 = ICO
+  header.writeUInt16LE(count, 4);
+
+  const dir = Buffer.alloc(count * 16);
+  let offset = 6 + count * 16;
+  for (let i = 0; i < count; i++) {
+    const { width, height, pngBuffer } = entries[i];
+    const base = i * 16;
+    dir[base + 0] = width >= 256 ? 0 : width;
+    dir[base + 1] = height >= 256 ? 0 : height;
+    dir[base + 2] = 0; // color palette
+    dir[base + 3] = 0; // reserved
+    dir.writeUInt16LE(1, base + 4); // planes
+    dir.writeUInt16LE(32, base + 6); // bpp
+    dir.writeUInt32LE(pngBuffer.length, base + 8);
+    dir.writeUInt32LE(offset, base + 12);
+    offset += pngBuffer.length;
+  }
+  return Buffer.concat([header, dir, ...entries.map((e) => e.pngBuffer)]);
+}
+
+// ---------------------------------------------------------------------------
+// Anti-Aliased SDF Rasterizer (Pure Node)
+// ---------------------------------------------------------------------------
+
+function hexToRgba(hex, alpha = 255) {
+  const clean = hex.replace('#', '');
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+    alpha,
+  ];
+}
+
+function clamp01(v) {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function blendPixel(buf, width, x, y, color, coverage) {
+  if (coverage <= 0.001) return;
+  const idx = (y * width + x) * 4;
+  const sa = (color[3] / 255) * clamp01(coverage);
+  const da = buf[idx + 3] / 255;
+  const outA = sa + da * (1 - sa);
+  if (outA <= 0.0001) return;
+  const invOutA = 1 / outA;
+  buf[idx] = Math.round((color[0] * sa + buf[idx] * da * (1 - sa)) * invOutA);
+  buf[idx + 1] = Math.round((color[1] * sa + buf[idx + 1] * da * (1 - sa)) * invOutA);
+  buf[idx + 2] = Math.round((color[2] * sa + buf[idx + 2] * da * (1 - sa)) * invOutA);
+  buf[idx + 3] = Math.round(outA * 255);
+}
+
+function sdRoundedRect(px, py, cx, cy, hw, hh, r) {
+  const dx = Math.abs(px - cx) - hw + r;
+  const dy = Math.abs(py - cy) - hh + r;
+  const outside = Math.hypot(Math.max(dx, 0), Math.max(dy, 0));
+  const inside = Math.min(Math.max(dx, dy), 0);
+  return outside + inside - r;
+}
+
+function sdFourPointStar(px, py, cx, cy, outerR, pinch = 0.42) {
+  // Concave 4-point North Star (✦) using astroid-like signed distance
+  const x = Math.abs(px - cx) / outerR;
+  const y = Math.abs(py - cy) / outerR;
+  const val = Math.pow(x, pinch) + Math.pow(y, pinch) - 1.0;
+  // Approximate Euclidean distance scaling for smooth 1px AA
+  return val * outerR * 0.52;
+}
+
+function sdSegment(px, py, ax, ay, bx, by) {
+  const pax = px - ax;
+  const pay = py - ay;
+  const bax = bx - ax;
+  const bay = by - ay;
+  const h = clamp01((pax * bax + pay * bay) / (bax * bax + bay * bay || 1));
+  return Math.hypot(pax - bax * h, pay - bay * h);
+}
+
+function paintShape(buf, width, height, bounds, color, sdfFn) {
+  const minX = Math.max(0, Math.floor(bounds.minX));
+  const maxX = Math.min(width - 1, Math.ceil(bounds.maxX));
+  const minY = Math.max(0, Math.floor(bounds.minY));
+  const maxY = Math.min(height - 1, Math.ceil(bounds.maxY));
+  for (let y = minY; y <= maxY; y++) {
+    const py = y + 0.5;
+    for (let x = minX; x <= maxX; x++) {
+      const d = sdfFn(x + 0.5, py);
+      if (d < 0.75) {
+        blendPixel(buf, width, x, y, color, clamp01(0.5 - d));
+      }
+    }
+  }
+}
+
+function downsampleRgba(src, sw, sh, dw, dh) {
+  const dst = new Uint8Array(dw * dh * 4);
+  const scaleX = sw / dw;
+  const scaleY = sh / dh;
+  for (let y = 0; y < dh; y++) {
+    const sy0 = Math.floor(y * scaleY);
+    const sy1 = Math.min(sh, Math.max(sy0 + 1, Math.ceil((y + 1) * scaleY)));
+    for (let x = 0; x < dw; x++) {
+      const sx0 = Math.floor(x * scaleX);
+      const sx1 = Math.min(sw, Math.max(sx0 + 1, Math.ceil((x + 1) * scaleX)));
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
+      let count = 0;
+      for (let sy = sy0; sy < sy1; sy++) {
+        for (let sx = sx0; sx < sx1; sx++) {
+          const si = (sy * sw + sx) * 4;
+          const pa = src[si + 3];
+          r += src[si] * pa;
+          g += src[si + 1] * pa;
+          b += src[si + 2] * pa;
+          a += pa;
+          count++;
+        }
+      }
+      const di = (y * dw + x) * 4;
+      if (a > 0) {
+        dst[di] = Math.round(r / a);
+        dst[di + 1] = Math.round(g / a);
+        dst[di + 2] = Math.round(b / a);
+        dst[di + 3] = Math.round(a / count);
+      }
+    }
+  }
+  return dst;
+}
+
+function drawEmblemCore(buf, w, h, cx, cy, r, theme, variantId) {
+  const cAmber = hexToRgba(theme.amber);
+  const cAmberHi = hexToRgba(theme.amberHi);
+  const cTeal = hexToRgba(theme.teal);
+  const cTealHi = hexToRgba(theme.tealHi);
+  const cInk = hexToRgba(theme.ink);
+  const cCanvas = hexToRgba(theme.canvas);
+  const cSurface = hexToRgba(theme.surface);
+  const cBorder = hexToRgba(theme.border);
+  const cAccentRay = hexToRgba(theme.amberHi, 220);
+  const cAccentRae = hexToRgba(theme.tealHi, 220);
+
+  const bounds = { minX: cx - r * 1.15, maxX: cx + r * 1.15, minY: cy - r * 1.15, maxY: cy + r * 1.15 };
+
+  // Subtle outer compass / halo ring
+  paintShape(buf, w, h, bounds, cBorder, (px, py) => Math.abs(Math.hypot(px - cx, py - cy) - r * 0.96) - r * 0.025);
+
+  // Distinct alter-ego outer accents
+  if (variantId === 'ray') {
+    // Rescue Ray: 8 crisp sunburst / beacon radial ticks around the lifebuoy
+    for (let k = 0; k < 8; k++) {
+      const ang = (k * Math.PI) / 4;
+      const r0 = r * 0.85;
+      const r1 = r * (k % 2 === 0 ? 1.04 : 0.96);
+      const ax = cx + Math.cos(ang) * r0;
+      const ay = cy + Math.sin(ang) * r0;
+      const bx = cx + Math.cos(ang) * r1;
+      const by = cy + Math.sin(ang) * r1;
+      paintShape(buf, w, h, bounds, cAccentRay, (px, py) => sdSegment(px, py, ax, ay, bx, by) - r * 0.026);
+    }
+  } else if (variantId === 'rae') {
+    // Rescue Rae: luminous calm-teal twin protective crescent arcs + 4 corner beacon dots
+    paintShape(buf, w, h, bounds, cAccentRae, (px, py) => {
+      const dx = px - cx;
+      const dy = py - cy;
+      const dist = Math.hypot(dx, dy);
+      const ringD = Math.abs(dist - r * 0.95) - r * 0.028;
+      // Keep left and right protective arcs (exclude narrow top/bottom notches)
+      const angle = Math.abs(Math.atan2(dy, dx));
+      const inArc = angle < 1.15 || angle > Math.PI - 1.15;
+      return inArc ? ringD : 999;
+    });
+    for (let k = 0; k < 4; k++) {
+      const ang = Math.PI / 4 + (k * Math.PI) / 2;
+      const dx = cx + Math.cos(ang) * r * 0.95;
+      const dy = cy + Math.sin(ang) * r * 0.95;
+      paintShape(buf, w, h, bounds, cAmberHi, (px, py) => Math.hypot(px - dx, py - dy) - r * 0.042);
+    }
+  } else {
+    // Default UserChamp: balanced 4 cardinal compass ticks (amber N/S, teal E/W)
+    for (let k = 0; k < 4; k++) {
+      const ang = (k * Math.PI) / 2;
+      const ax = cx + Math.cos(ang) * r * 0.86;
+      const ay = cy + Math.sin(ang) * r * 0.86;
+      const bx = cx + Math.cos(ang) * r * 1.02;
+      const by = cy + Math.sin(ang) * r * 1.02;
+      const col = k % 2 === 0 ? cAmber : cTeal;
+      paintShape(buf, w, h, bounds, col, (px, py) => sdSegment(px, py, ax, ay, bx, by) - r * 0.024);
+    }
+  }
+
+  // Lifebuoy Rescue Ring (outerR = 0.78r, innerR = 0.46r)
+  const outerR = r * 0.78;
+  const innerR = r * 0.46;
+  const midR = (outerR + innerR) * 0.5;
+  const halfThick = (outerR - innerR) * 0.5;
+
+  // Base ring fill: calm teal
+  paintShape(buf, w, h, bounds, cTeal, (px, py) => Math.abs(Math.hypot(px - cx, py - cy) - midR) - halfThick);
+
+  // Four diagonal warm-amber hospitality lifebuoy straps (at 45, 135, 225, 315 deg)
+  const strapColor = variantId === 'rae' ? cAmberHi : cAmber;
+  paintShape(buf, w, h, bounds, strapColor, (px, py) => {
+    const dx = px - cx;
+    const dy = py - cy;
+    const dist = Math.hypot(dx, dy);
+    const ringD = Math.abs(dist - midR) - halfThick;
+    if (ringD > 2) return ringD;
+    // Rotate 45deg to check angular wedge around the 4 diagonal straps
+    const ang = Math.atan2(dy, dx);
+    // Distance to nearest odd multiple of PI/4
+    const mod = (((ang % (Math.PI / 2)) + Math.PI / 2) % (Math.PI / 2)) - Math.PI / 4;
+    const arcDist = Math.abs(mod) * dist - r * 0.125;
+    return Math.max(ringD, arcDist);
+  });
+
+  // Crisp inner & outer ring hairline outlines for editorial precision
+  paintShape(buf, w, h, bounds, cInk, (px, py) => Math.abs(Math.hypot(px - cx, py - cy) - outerR) - r * 0.012);
+  paintShape(buf, w, h, bounds, cInk, (px, py) => Math.abs(Math.hypot(px - cx, py - cy) - innerR) - r * 0.012);
+
+  // Inner hospitality medallion disc
+  paintShape(buf, w, h, bounds, cSurface, (px, py) => Math.hypot(px - cx, py - cy) - (innerR - r * 0.012));
+
+  // Central 4-point Crew North Star (✦)
+  const starOuter = r * 0.36;
+  const starColor = variantId === 'rae' ? cTeal : cAmber;
+  const starInnerColor = variantId === 'rae' ? cAmberHi : cTealHi;
+  paintShape(buf, w, h, bounds, starColor, (px, py) => sdFourPointStar(px, py, cx, cy, starOuter, 0.44));
+  paintShape(buf, w, h, bounds, starInnerColor, (px, py) => sdFourPointStar(px, py, cx, cy, starOuter * 0.48, 0.48));
+  paintShape(buf, w, h, bounds, cCanvas, (px, py) => Math.hypot(px - cx, py - cy) - r * 0.052);
+}
+
+function renderLogoPngBuffer(size, theme, variantId) {
+  const buf = new Uint8Array(size * size * 4);
+  const cCanvas = hexToRgba(theme.canvas);
+  const cBorder = hexToRgba(theme.border);
+  const cAmber = hexToRgba(theme.amber, 32);
+  const cTeal = hexToRgba(theme.teal, 28);
+  const full = { minX: 0, maxX: size - 1, minY: 0, maxY: size - 1 };
+
+  // Rounded-square hospitality tile
+  const pad = size * 0.04;
+  const hw = size * 0.5 - pad;
+  const cornerR = size * 0.16;
+  paintShape(buf, size, size, full, cCanvas, (px, py) => sdRoundedRect(px, py, size * 0.5, size * 0.5, hw, hw, cornerR));
+
+  // Subtle ambient warm-amber / calm-teal dual-corner editorial sheen inside tile
+  paintShape(buf, size, size, full, cAmber, (px, py) => {
+    const clip = sdRoundedRect(px, py, size * 0.5, size * 0.5, hw, hw, cornerR);
+    const glow = Math.hypot(px - size * 0.3, py - size * 0.28) - size * 0.38;
+    return Math.max(clip, glow);
+  });
+  paintShape(buf, size, size, full, cTeal, (px, py) => {
+    const clip = sdRoundedRect(px, py, size * 0.5, size * 0.5, hw, hw, cornerR);
+    const glow = Math.hypot(px - size * 0.72, py - size * 0.74) - size * 0.36;
+    return Math.max(clip, glow);
+  });
+
+  // Outer editorial border
+  paintShape(buf, size, size, full, cBorder, (px, py) => {
+    const d = sdRoundedRect(px, py, size * 0.5, size * 0.5, hw, hw, cornerR);
+    return Math.abs(d) - Math.max(1.2, size * 0.008);
+  });
+
+  // Core lifebuoy + North Star emblem
+  drawEmblemCore(buf, size, size, size * 0.5, size * 0.5, size * 0.36, theme, variantId);
+  return buf;
+}
+
+function renderSealPngBuffer(size, theme, variantId) {
+  const buf = new Uint8Array(size * size * 4);
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+  const full = { minX: 0, maxX: size - 1, minY: 0, maxY: size - 1 };
+
+  const cCanvas = hexToRgba(theme.canvas);
+  const cSurface = hexToRgba(theme.surface);
+  const cInk = hexToRgba(theme.ink);
+  const cAmber = hexToRgba(theme.amber);
+  const cTeal = hexToRgba(theme.teal);
+
+  // Circular hospitality seal base
+  paintShape(buf, size, size, full, cCanvas, (px, py) => Math.hypot(px - cx, py - cy) - size * 0.47);
+  paintShape(buf, size, size, full, cSurface, (px, py) => Math.hypot(px - cx, py - cy) - size * 0.42);
+
+  // Double outer seal ring
+  paintShape(buf, size, size, full, cAmber, (px, py) => Math.abs(Math.hypot(px - cx, py - cy) - size * 0.46) - size * 0.012);
+  paintShape(buf, size, size, full, cTeal, (px, py) => Math.abs(Math.hypot(px - cx, py - cy) - size * 0.425) - size * 0.008);
+
+  // 24 radial stamp dots around perimeter
+  for (let i = 0; i < 24; i++) {
+    const ang = (i * Math.PI * 2) / 24;
+    const dx = cx + Math.cos(ang) * size * 0.39;
+    const dy = cy + Math.sin(ang) * size * 0.39;
+    const dotCol = i % 2 === 0 ? cAmber : cTeal;
+    paintShape(buf, size, size, full, dotCol, (px, py) => Math.hypot(px - dx, py - dy) - size * 0.01);
+  }
+
+  // Inner subtle ink hairline
+  paintShape(buf, size, size, full, cInk, (px, py) => Math.abs(Math.hypot(px - cx, py - cy) - size * 0.35) - size * 0.005);
+
+  // Core emblem scaled inside seal
+  drawEmblemCore(buf, size, size, cx, cy, size * 0.31, theme, variantId);
+  return buf;
+}
+
+function renderBadgePngBuffer(width, height, theme, variantId) {
+  const buf = new Uint8Array(width * height * 4);
+  const full = { minX: 0, maxX: width - 1, minY: 0, maxY: height - 1 };
+
+  const cCanvas = hexToRgba(theme.canvas);
+  const cSurface = hexToRgba(theme.surface);
+  const cBorder = hexToRgba(theme.border);
+  const cAmber = hexToRgba(theme.amber);
+  const cTeal = hexToRgba(theme.teal);
+  const cInk = hexToRgba(theme.ink);
+  const cMuted = hexToRgba(theme.muted);
+
+  const cx = width * 0.5;
+  const cy = height * 0.5;
+  const hw = width * 0.5 - 2;
+  const hh = height * 0.5 - 2;
+  const rad = hh;
+
+  // Pill background
+  paintShape(buf, width, height, full, cCanvas, (px, py) => sdRoundedRect(px, py, cx, cy, hw, hh, rad));
+
+  // Left hospitality brand accent band
+  const splitX = Math.round(width * 0.36);
+  paintShape(buf, width, height, { minX: 0, maxX: splitX + 2, minY: 0, maxY: height - 1 }, cSurface, (px, py) => {
+    const pillD = sdRoundedRect(px, py, cx, cy, hw, hh, rad);
+    return Math.max(pillD, px - splitX);
+  });
+
+  // Pill border
+  paintShape(buf, width, height, full, cBorder, (px, py) => Math.abs(sdRoundedRect(px, py, cx, cy, hw, hh, rad)) - 1.25);
+
+  // Vertical hairline divider
+  paintShape(
+    buf,
+    width,
+    height,
+    { minX: splitX - 2, maxX: splitX + 2, minY: 6, maxY: height - 6 },
+    cBorder,
+    (px, py) => sdSegment(px, py, splitX, 8, splitX, height - 8) - 0.8
+  );
+
+  // Mini lifebuoy + North Star emblem on left
+  const emblemCx = height * 0.56;
+  drawEmblemCore(buf, width, height, emblemCx, cy, height * 0.34, theme, variantId);
+
+  // Editorial brand rhythm bars (crisp typographic visual bands representing Didot wordmark + 3 gates)
+  const barY1 = cy - height * 0.14;
+  const barY2 = cy + height * 0.14;
+  const leftBarX0 = height * 1.08;
+  const leftBarX1 = splitX - 16;
+  paintShape(buf, width, height, full, cInk, (px, py) => sdSegment(px, py, leftBarX0, barY1, leftBarX1, barY1) - 2.6);
+  paintShape(buf, width, height, full, variantId === 'rae' ? cTeal : cAmber, (px, py) =>
+    sdSegment(px, py, leftBarX0, barY2, leftBarX0 + (leftBarX1 - leftBarX0) * 0.68, barY2) - 2.0
+  );
+
+  // Three non-negotiable gate indicator pills on right side
+  const rightStart = splitX + 18;
+  const rightAvail = width - rightStart - 22;
+  const segW = (rightAvail - 24) / 3;
+  const gateColors = [cAmber, cTeal, variantId === 'rae' ? cTeal : cAmber];
+  for (let i = 0; i < 3; i++) {
+    const gx0 = rightStart + i * (segW + 12);
+    const gcx = gx0 + segW * 0.5;
+    paintShape(buf, width, height, full, gateColors[i], (px, py) =>
+      Math.hypot(px - (gx0 + 6), py - cy) - 4.2
+    );
+    paintShape(buf, width, height, full, cInk, (px, py) =>
+      sdSegment(px, py, gx0 + 16, barY1, gx0 + segW - 4, barY1) - 2.1
+    );
+    paintShape(buf, width, height, full, cMuted, (px, py) =>
+      sdSegment(px, py, gx0 + 16, barY2, gx0 + segW * 0.78, barY2) - 1.6
+    );
+    void gcx;
+  }
+
+  return buf;
+}
+
+// ---------------------------------------------------------------------------
+// Crisp Vector SVG Builders (Didot C✦ / Crew✦ House Typography Harmony)
+// ---------------------------------------------------------------------------
+
+function variantAccentSvg(theme, variantId, cx, cy, r) {
+  if (variantId === 'ray') {
+    const rays = [];
+    for (let k = 0; k < 8; k++) {
+      const ang = (k * Math.PI) / 4;
+      const r0 = r * 0.87;
+      const r1 = r * (k % 2 === 0 ? 1.07 : 0.99);
+      const x1 = (cx + Math.cos(ang) * r0).toFixed(1);
+      const y1 = (cy + Math.sin(ang) * r0).toFixed(1);
+      const x2 = (cx + Math.cos(ang) * r1).toFixed(1);
+      const y2 = (cy + Math.sin(ang) * r1).toFixed(1);
+      rays.push(
+        `    <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${theme.amberHi}" stroke-width="${(r * 0.055).toFixed(1)}" stroke-linecap="round"/>`
+      );
+    }
+    return rays.join('\n');
+  }
+  if (variantId === 'rae') {
+    const arcR = (r * 0.98).toFixed(1);
+    const dots = [];
+    for (let k = 0; k < 4; k++) {
+      const ang = Math.PI / 4 + (k * Math.PI) / 2;
+      const dx = (cx + Math.cos(ang) * r * 0.98).toFixed(1);
+      const dy = (cy + Math.sin(ang) * r * 0.98).toFixed(1);
+      dots.push(`    <circle cx="${dx}" cy="${dy}" r="${(r * 0.045).toFixed(1)}" fill="${theme.amberHi}"/>`);
+    }
+    return [
+      `    <circle cx="${cx}" cy="${cy}" r="${arcR}" fill="none" stroke="${theme.tealHi}" stroke-width="${(r * 0.05).toFixed(1)}" stroke-dasharray="${(r * 1.4).toFixed(1)} ${(r * 0.8).toFixed(1)}" stroke-linecap="round"/>`,
+      ...dots,
+    ].join('\n');
+  }
+  const ticks = [];
+  for (let k = 0; k < 4; k++) {
+    const ang = (k * Math.PI) / 2;
+    const x1 = (cx + Math.cos(ang) * r * 0.88).toFixed(1);
+    const y1 = (cy + Math.sin(ang) * r * 0.88).toFixed(1);
+    const x2 = (cx + Math.cos(ang) * r * 1.04).toFixed(1);
+    const y2 = (cy + Math.sin(ang) * r * 1.04).toFixed(1);
+    const col = k % 2 === 0 ? theme.amber : theme.teal;
+    ticks.push(
+      `    <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${(r * 0.048).toFixed(1)}" stroke-linecap="round"/>`
+    );
+  }
+  return ticks.join('\n');
+}
+
+function lifebuoyEmblemSvg(theme, variantId, cx, cy, r) {
+  const outerR = r * 0.78;
+  const innerR = r * 0.46;
+  const midR = (outerR + innerR) * 0.5;
+  const strokeW = outerR - innerR;
+  const circ = 2 * Math.PI * midR;
+  const strapLen = circ * 0.075;
+  const gapLen = circ * 0.25 - strapLen;
+  const starR = r * 0.34;
+  const starIn = r * 0.11;
+  const starPath = [
+    `M ${cx} ${(cy - starR).toFixed(1)}`,
+    `Q ${(cx + starIn * 0.55).toFixed(1)} ${(cy - starIn * 0.55).toFixed(1)} ${(cx + starR).toFixed(1)} ${cy}`,
+    `Q ${(cx + starIn * 0.55).toFixed(1)} ${(cy + starIn * 0.55).toFixed(1)} ${cx} ${(cy + starR).toFixed(1)}`,
+    `Q ${(cx - starIn * 0.55).toFixed(1)} ${(cy + starIn * 0.55).toFixed(1)} ${(cx - starR).toFixed(1)} ${cy}`,
+    `Q ${(cx - starIn * 0.55).toFixed(1)} ${(cy - starIn * 0.55).toFixed(1)} ${cx} ${(cy - starR).toFixed(1)} Z`,
+  ].join(' ');
+  const starFill = variantId === 'rae' ? theme.teal : theme.amber;
+  const strapColor = variantId === 'rae' ? theme.amberHi : theme.amber;
+
+  return `  <g>
+    <circle cx="${cx}" cy="${cy}" r="${(r * 0.98).toFixed(1)}" fill="none" stroke="${theme.border}" stroke-width="${(r * 0.03).toFixed(1)}"/>
+${variantAccentSvg(theme, variantId, cx, cy, r)}
+    <circle cx="${cx}" cy="${cy}" r="${midR.toFixed(1)}" fill="none" stroke="${theme.teal}" stroke-width="${strokeW.toFixed(1)}"/>
+    <circle cx="${cx}" cy="${cy}" r="${midR.toFixed(1)}" fill="none" stroke="${strapColor}" stroke-width="${strokeW.toFixed(1)}" stroke-dasharray="${strapLen.toFixed(2)} ${gapLen.toFixed(2)}" transform="rotate(31.5 ${cx} ${cy})"/>
+    <circle cx="${cx}" cy="${cy}" r="${outerR.toFixed(1)}" fill="none" stroke="${theme.ink}" stroke-width="${Math.max(1.2, r * 0.022).toFixed(1)}" opacity="0.85"/>
+    <circle cx="${cx}" cy="${cy}" r="${innerR.toFixed(1)}" fill="${theme.surface}" stroke="${theme.ink}" stroke-width="${Math.max(1.2, r * 0.022).toFixed(1)}" opacity="0.95"/>
+    <path d="${starPath}" fill="${starFill}"/>
+    <circle cx="${cx}" cy="${cy}" r="${(r * 0.055).toFixed(1)}" fill="${theme.canvas}"/>
+  </g>`;
+}
+
+function buildLogoSvg(theme, variant) {
+  const serif = "Didot, 'Bodoni 72', 'Playfair Display', Georgia, serif";
+  const sans = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+  const tagline = variant.id === 'default'
+    ? 'RESCUE RAY / RAE · SHIP &amp; RUN'
+    : `${variant.shortLabel} · SHIP &amp; RUN`;
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="UserChamp — ${variant.label} (${theme.name})">
+  <defs>
+    <radialGradient id="uc-glow-a" cx="28%" cy="24%" r="60%">
+      <stop offset="0%" stop-color="${theme.amber}" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="${theme.amber}" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="uc-glow-t" cx="76%" cy="76%" r="58%">
+      <stop offset="0%" stop-color="${theme.teal}" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="${theme.teal}" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="82" fill="${theme.canvas}" stroke="${theme.border}" stroke-width="4"/>
+  <rect x="16" y="16" width="480" height="480" rx="82" fill="url(#uc-glow-a)"/>
+  <rect x="16" y="16" width="480" height="480" rx="82" fill="url(#uc-glow-t)"/>
+  <text x="256" y="72" text-anchor="middle" font-family="${serif}" font-size="22" font-weight="600" letter-spacing="4" fill="${theme.muted}">CREW✦</text>
+${lifebuoyEmblemSvg(theme, variant.id, 256, 224, 128)}
+  <text x="256" y="408" text-anchor="middle" font-family="${serif}" font-size="46" font-weight="700" letter-spacing="1.2" fill="${theme.ink}">UserChamp</text>
+  <line x1="156" y1="426" x2="356" y2="426" stroke="${theme.amber}" stroke-width="2" opacity="0.75"/>
+  <text x="256" y="454" text-anchor="middle" font-family="${sans}" font-size="15" font-weight="600" letter-spacing="2.6" fill="${theme.teal}">${tagline}</text>
+</svg>
+`;
+}
+
+function buildBadgeSvg(theme, variant) {
+  const serif = "Didot, 'Bodoni 72', 'Playfair Display', Georgia, serif";
+  const sans = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 44" width="520" height="44" role="img" aria-label="UserChamp ${variant.label} Badge (${theme.name})">
+  <rect x="1.5" y="1.5" width="517" height="41" rx="20.5" fill="${theme.canvas}" stroke="${theme.border}" stroke-width="2"/>
+  <path d="M 22 2.5 H 188 V 41.5 H 22 A 19.5 19.5 0 0 1 22 2.5 Z" fill="${theme.surface}"/>
+  <line x1="188" y1="7" x2="188" y2="37" stroke="${theme.border}" stroke-width="1.5"/>
+${lifebuoyEmblemSvg(theme, variant.id, 26, 22, 13.5)}
+  <text x="48" y="27" font-family="${serif}" font-size="16" font-weight="700" fill="${theme.ink}">Crew✦ UserChamp</text>
+  <circle cx="204" cy="22" r="3.5" fill="${variant.id === 'rae' ? theme.teal : theme.amber}"/>
+  <text x="216" y="26.5" font-family="${sans}" font-size="12.5" font-weight="600" letter-spacing="0.3" fill="${theme.muted}">${variant.subtitle}</text>
+</svg>
+`;
+}
+
+function buildSealSvg(theme, variant) {
+  const serif = "Didot, 'Bodoni 72', 'Playfair Display', Georgia, serif";
+  const sans = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+  const bottomArcText =
+    variant.id === 'default'
+      ? 'EMPATHETIC · REPRO-VERIFIED · CLOSED-LOOP'
+      : `${variant.shortLabel} · REPRO-VERIFIED · CLOSED-LOOP`;
+
+  const dots = [];
+  for (let i = 0; i < 24; i++) {
+    const ang = (i * Math.PI * 2) / 24;
+    const dx = (160 + Math.cos(ang) * 140).toFixed(1);
+    const dy = (160 + Math.sin(ang) * 140).toFixed(1);
+    dots.push(`  <circle cx="${dx}" cy="${dy}" r="2.2" fill="${i % 2 === 0 ? theme.amber : theme.teal}"/>`);
+  }
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" width="320" height="320" role="img" aria-label="UserChamp ${variant.label} Seal (${theme.name})">
+  <defs>
+    <path id="uc-seal-top" d="M 46,160 A 114,114 0 1,1 274,160"/>
+    <path id="uc-seal-bot" d="M 274,160 A 114,114 0 1,1 46,160"/>
+  </defs>
+  <circle cx="160" cy="160" r="152" fill="${theme.canvas}" stroke="${theme.amber}" stroke-width="4"/>
+  <circle cx="160" cy="160" r="132" fill="${theme.surface}" stroke="${theme.teal}" stroke-width="2"/>
+${dots.join('\n')}
+  <text font-family="${serif}" font-size="15" font-weight="700" letter-spacing="3" fill="${theme.ink}">
+    <textPath href="#uc-seal-top" startOffset="50%" text-anchor="middle">USERCHAMP · CREW✦ · ${variant.monogram}</textPath>
+  </text>
+  <text font-family="${sans}" font-size="9.5" font-weight="700" letter-spacing="1.4" fill="${theme.muted}">
+    <textPath href="#uc-seal-bot" startOffset="50%" text-anchor="middle">${bottomArcText}</textPath>
+  </text>
+${lifebuoyEmblemSvg(theme, variant.id, 160, 160, 82)}
+</svg>
+`;
+}
+
+// ---------------------------------------------------------------------------
+// Orchestrator: Generate All 49 Vendored Brand Assets
+// ---------------------------------------------------------------------------
+
+function writeAsset(filePath, content) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, content);
+}
+
+function buildAllAssets() {
+  fs.mkdirSync(ASSETS_DIR, { recursive: true });
+  fs.mkdirSync(ICONS_DIR, { recursive: true });
+
+  const generated = [];
+  const masterLightBuffers = {};
+
+  for (const variant of VARIANTS) {
+    for (const themeKey of ['light', 'dark']) {
+      const theme = THEMES[themeKey];
+      const themeSuffix = themeKey === 'dark' ? '-dark' : '';
+      const stem = `${variant.suffix}${themeSuffix}`;
+
+      // 1. Logos (SVG + PNG 512x512; keep 1024x1024 light master for icons)
+      const logoSvgPath = path.join(ASSETS_DIR, `logo${stem}.svg`);
+      writeAsset(logoSvgPath, buildLogoSvg(theme, variant));
+      generated.push(logoSvgPath);
+
+      const masterSize = themeKey === 'light' ? 1024 : 512;
+      const masterBuf = renderLogoPngBuffer(masterSize, theme, variant.id);
+      if (themeKey === 'light') {
+        masterLightBuffers[variant.id] = masterBuf;
+      }
+      const logo512 = masterSize === 512 ? masterBuf : downsampleRgba(masterBuf, 1024, 1024, 512, 512);
+      const logoPngPath = path.join(ASSETS_DIR, `logo${stem}.png`);
+      writeAsset(logoPngPath, encodePng(512, 512, logo512));
+      generated.push(logoPngPath);
+
+      // 2. Badges (SVG + PNG 520x44)
+      const badgeSvgPath = path.join(ASSETS_DIR, `badge${stem}.svg`);
+      writeAsset(badgeSvgPath, buildBadgeSvg(theme, variant));
+      generated.push(badgeSvgPath);
+
+      const badgeRgba = renderBadgePngBuffer(520, 44, theme, variant.id);
+      const badgePngPath = path.join(ASSETS_DIR, `badge${stem}.png`);
+      writeAsset(badgePngPath, encodePng(520, 44, badgeRgba));
+      generated.push(badgePngPath);
+
+      // 3. Seals (SVG + PNG 320x320)
+      const sealSvgPath = path.join(ASSETS_DIR, `seal${stem}.svg`);
+      writeAsset(sealSvgPath, buildSealSvg(theme, variant));
+      generated.push(sealSvgPath);
+
+      const sealRgba = renderSealPngBuffer(320, theme, variant.id);
+      const sealPngPath = path.join(ASSETS_DIR, `seal${stem}.png`);
+      writeAsset(sealPngPath, encodePng(320, 320, sealRgba));
+      generated.push(sealPngPath);
+    }
+  }
+
+  // 4. Icons & Multi-Resolution Favicons (downsampled from crisp 1024x1024 masters)
+  const makeSizedPng = (master1024, dim) => {
+    const rgba = dim === 1024 ? master1024 : downsampleRgba(master1024, 1024, 1024, dim, dim);
+    return encodePng(dim, dim, rgba);
+  };
+
+  const default1024 = masterLightBuffers.default;
+  const ray1024 = masterLightBuffers.ray;
+  const rae1024 = masterLightBuffers.rae;
+
+  const fav16 = makeSizedPng(default1024, 16);
+  const fav32 = makeSizedPng(default1024, 32);
+  const fav48 = makeSizedPng(default1024, 48);
+  const defaultIco = encodeIco([
+    { width: 16, height: 16, pngBuffer: fav16 },
+    { width: 32, height: 32, pngBuffer: fav32 },
+    { width: 48, height: 48, pngBuffer: fav48 },
+  ]);
+
+  const rayIco = encodeIco([
+    { width: 16, height: 16, pngBuffer: makeSizedPng(ray1024, 16) },
+    { width: 32, height: 32, pngBuffer: makeSizedPng(ray1024, 32) },
+    { width: 48, height: 48, pngBuffer: makeSizedPng(ray1024, 48) },
+  ]);
+
+  const raeIco = encodeIco([
+    { width: 16, height: 16, pngBuffer: makeSizedPng(rae1024, 16) },
+    { width: 32, height: 32, pngBuffer: makeSizedPng(rae1024, 32) },
+    { width: 48, height: 48, pngBuffer: makeSizedPng(rae1024, 48) },
+  ]);
+
+  const iconWrites = [
+    [path.join(ROOT, 'favicon.ico'), defaultIco],
+    [path.join(ASSETS_DIR, 'favicon.ico'), defaultIco],
+    [path.join(ICONS_DIR, 'favicon-16x16.png'), fav16],
+    [path.join(ICONS_DIR, 'favicon-32x32.png'), fav32],
+    [path.join(ICONS_DIR, 'favicon-48x48.png'), fav48],
+    [path.join(ICONS_DIR, 'apple-touch-icon.png'), makeSizedPng(default1024, 180)],
+    [path.join(ICONS_DIR, 'icon-192.png'), makeSizedPng(default1024, 192)],
+    [path.join(ICONS_DIR, 'icon-512.png'), makeSizedPng(default1024, 512)],
+    [path.join(ICONS_DIR, 'icon-1024.png'), makeSizedPng(default1024, 1024)],
+    [path.join(ICONS_DIR, 'icon-ray-1024.png'), makeSizedPng(ray1024, 1024)],
+    [path.join(ICONS_DIR, 'icon-rae-1024.png'), makeSizedPng(rae1024, 1024)],
+    [path.join(ICONS_DIR, 'favicon-ray.ico'), rayIco],
+    [path.join(ICONS_DIR, 'favicon-rae.ico'), raeIco],
+  ];
+
+  for (const [dest, buf] of iconWrites) {
+    writeAsset(dest, buf);
+    generated.push(dest);
+  }
+
+  return generated;
+}
+
+module.exports = {
+  THEMES,
+  VARIANTS,
+  crc32,
+  encodePng,
+  encodeIco,
+  buildAllAssets,
+};
+
+if (require.main === module) {
+  const files = buildAllAssets();
+  process.stdout.write(`Generated ${files.length} UserChamp vendored visual brand assets.\n`);
+}

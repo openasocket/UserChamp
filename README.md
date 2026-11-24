@@ -1,7 +1,23 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo.svg" width="220" alt="UserChamp — Rescue Ray / Rae, Ship &amp; Run Customer Success &amp; Support specialist of the 13-Persona Crew Universe">
+  </picture>
+</p>
+
 <h1 align="center">UserChamp — Rescue Ray / Rae</h1>
 
 <p align="center">
   <em>Calm in the queue, ruthless on root causes. Rescue Ray / Rae wraps every external ticket behind an injection-proof trust boundary, reproduces bugs against real code before escalating, keeps your Help Center alive, catches churn early, and closes every loop straight into <code>.rainmaker-inbox.jsonl</code>.</em>
+</p>
+
+<p align="center">
+  <a href="https://github.com/openasocket/UserChamp">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.svg">
+      <img src="assets/badge.svg" width="520" height="44" alt="Crew✦ UserChamp — Rescue Ray / Rae · Empathetic · Repro-Verified · Closed-Loop">
+    </picture>
+  </a>
 </p>
 
 <p align="center">
