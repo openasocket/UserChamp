@@ -4,7 +4,7 @@ Build the core specification, MIT license, `package.json`, all six canonical `Us
 
 <!-- MAESTRO:MODEL tier="high" effort="high" reason="Phase 1 defines the canonical persona skills, exact AGENTS.md parity, trust-boundary prompts, pushback envelopes, and subagent contracts that every downstream hook and test builds upon." -->
 
-- [ ] Create `LICENSE` (standard MIT license for `UserChamp contributors`, current year 2026), `package.json`, and `SPEC.md`:
+- [x] Create `LICENSE` (standard MIT license for `UserChamp contributors`, current year 2026), `package.json`, and `SPEC.md`:
   - `package.json`: `"name": "userchamp"`, `"version": "0.1.0"`, `"private": true`, `"license": "MIT"`, `"repository": "https://github.com/openasocket/UserChamp"`, `"engines": { "node": ">=18" }`, `"pi": "./pi-extension/index.js"`, `"bin": { "userchamp-sync": "./scripts/install-all.js" }`, `"scripts": { "test": "node --test test/*.test.js", "build:assets": "node scripts/build-assets.js", "sync": "node scripts/install-all.js", "install:all": "node scripts/install-all.js" }`, and `"description"` set verbatim to:
     `Live frontline customer support, verified bug reproduction, living Help Center docs, churn prevention, and closed-loop user-pain intake into the Crew—empathetic, repro-verified, and protected on the external-human trust boundary.`
   - `SPEC.md`: Concise engineering specification mirroring `RainMaker/SPEC.md` style, documenting:
@@ -15,6 +15,7 @@ Build the core specification, MIT license, `package.json`, all six canonical `Us
     - Unified `$CREW_CONFIG_DIR` (`~/.config/crew`) 3-Tier Memory contract (`memory/agents/userchamp/{preferences.jsonl,insights.jsonl,learned-skills/<slug>.md,dead-ends.jsonl}`, `memory/teams/<team>/`, `memory/grpo-signals.jsonl`, and enclave-isolated `enclaves/<enclave-id>/...`), Unified Record Envelope (`< 4096B` LF-only), Hard Compliance Compartment Wall, Anti-Memory-Poisoning Gate, compact store digest (`<= 800` tok) + Deviation-Driven top-K injection (`<= 1,500–2,500` tok/turn), passive GRPO scoring, and `/userchamp-memory` (`inspect|pin|edit|forget|reset`).
     - Verification criteria (`npm test` 100% passing, `AGENTS.md === skills/userchamp/SKILL.md` body `<= 110` lines, zero local paths).
   - Verify `package.json` parses cleanly with `node -e "JSON.parse(require('fs').readFileSync('package.json','utf8'))"`.
+  - _Completed:_ Created MIT `LICENSE` (`UserChamp contributors`, 2026), zero-dependency `package.json` with exact shared pitch/scripts/bin/pi config, and `SPEC.md` covering the full 8-harness layout, 13-persona `CREW_PIPELINE_ORDER`, `.userchamp.json` & `.rainmaker-inbox.jsonl`, external-human trust boundary, 3 wire envelopes, `$CREW_CONFIG_DIR` 3-Tier Memory, and acceptance criteria.
 
 - [ ] Create `skills/plugin.json` and `skills/userchamp/SKILL.md`:
   - `skills/plugin.json`: `{ "name": "userchamp", "description": "<exact shared description from package.json>", "skills": "./" }` (must NOT include a `hooks` key).
