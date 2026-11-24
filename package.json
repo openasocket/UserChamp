@@ -1,0 +1,21 @@
+{
+  "name": "userchamp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Live frontline customer support, verified bug reproduction, living Help Center docs, churn prevention, and closed-loop user-pain intake into the Crew—empathetic, repro-verified, and protected on the external-human trust boundary.",
+  "license": "AGPL-3.0-only",
+  "repository": "https://github.com/openasocket/UserChamp",
+  "engines": {
+    "node": ">=18"
+  },
+  "pi": "./pi-extension/index.js",
+  "bin": {
+    "userchamp-sync": "./scripts/install-all.js"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "build:assets": "node scripts/build-assets.js",
+    "sync": "node scripts/install-all.js",
+    "install:all": "node scripts/install-all.js"
+  }
+}
