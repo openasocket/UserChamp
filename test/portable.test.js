@@ -217,6 +217,8 @@ test('AGENTS.md and skills/userchamp/SKILL.md body are byte-for-byte identical, 
     '[CREW-PUSHBACK id=... from=userchamp severity=critical|strategic|hard-block]',
     '$CREW_CONFIG_DIR',
     '~/.config/crew',
+    '## Grounded Candor (Anti-Sycophancy)',
+    'zero-sycophancy candor',
   ];
   for (const clause of requiredClauses) {
     assert.equal(agents.includes(clause), true, `AGENTS.md missing required verbatim clause: ${clause}`);
