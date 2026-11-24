@@ -4,7 +4,7 @@ Wire up the four zero-dependency lifecycle hooks (`hooks/guard.js`, `hooks/promp
 
 <!-- MAESTRO:MODEL tier="high" effort="high" reason="PreToolUse guard logic and interactive command routing sit directly on trust boundaries and must fail closed without breaking legitimate workflows." -->
 
-- [ ] Implement `hooks/guard.js` (`PreToolUse` shield for `Write|Edit|MultiEdit|NotebookEdit|Bash`):
+- [x] Implement `hooks/guard.js` (`PreToolUse` shield for `Write|Edit|MultiEdit|NotebookEdit|Bash`):
   - Active at `full` and `paranoid` levels; bypassed cleanly at `lite`/`off` or `USERCHAMP_GUARD=0`.
   - Blocks hardcoded secrets (`SECRETS` list matching RainMaker/NeckBeard + generic literal credentials in `paranoid` mode).
   - **Read-Only VIBES `.ai-audit/` & `.crew.json` Write-Protection:**
@@ -23,6 +23,7 @@ Wire up the four zero-dependency lifecycle hooks (`hooks/guard.js`, `hooks/promp
   - **`paranoid` Mode Escalations:**
     - Blocks setting `outboundTrustStep` to anything other than `draft_only` in `.userchamp.json`, blocks unsafe shell/code patterns (`curl|sh`, TLS bypasses, `chmod 777`, `--no-verify`), and blocks filing `.rainmaker-inbox.jsonl` non-crisis bug proposals with `"reproVerified": false`.
   - Export `{ check, findSecret, findVibesTamper, findCrewConfigTamper, payload }` for direct unit testing, and wire `require.main === module` to `readInput`, `recordGuardBlock`, and `emitDeny`.
+  - _Completed:_ Implemented zero-dependency `hooks/guard.js` enforcing hardcoded secret blocking, POSIX-normalized read-only `.ai-audit/` VIBES & `.crew.json` write protection, single-owner store enforcement across all 12 sibling Crew stores + `USERCHAMP_ROLE=worker`, universal censorship & regulated-data (`CMMC`/`Luhn PCI`/`HIPAA`/`FinSec`) + `< 4096B` LF-only `.rainmaker-inbox.jsonl` framing, Anti-Memory-Poisoning Gate, Hard Compliance Compartment Wall, and `paranoid` escalations (`GUARD_ALL_PASS`, `GUARD_CLI_DENY_OK 1`).
 
 - [ ] Implement `hooks/prompt.js` (`UserPromptSubmit` interactive command parser & handler):
   - Recognizes `/userchamp`, `/ray`, `/rae`, `/rescue`, `$userchamp`, `@userchamp`, `/userchamp-memory`, `/userchamp-triage`, `/userchamp-kb`, `/userchamp-churn`, `/userchamp-ticket`, and `"stop userchamp"` / `"userchamp off"`.
