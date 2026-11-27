@@ -1,4 +1,5 @@
 'use strict';
+const _act = require('./activation');
 // PreToolUse adversarial trust-boundary shield for UserChamp (Rescue Ray / Rae):
 //   full:     blocks hard-coded secrets, immutable VIBES .ai-audit/ tampering, .crew.json writes,
 //             direct mutations to .rainmaker.json and all 11 other sibling single-owner Crew stores,
@@ -21,6 +22,8 @@ const {
   readLevel,
   recordGuardBlock,
   emitDeny,
+  stateDir,
+  defaultLevel,
 } = require('./lib');
 const {
   USERCHAMP_FILE,
@@ -892,7 +895,14 @@ if (require.main === module) {
   (async () => {
     if (process.env.USERCHAMP_GUARD === '0') return;
     const input = await readInput();
-    const level = readLevel(input.session_id);
+    const _sid = input.session_id || input.sessionId || '';
+    const _sDir = typeof stateDir === 'function' ? stateDir(process.env) : null;
+    const _actRes = _act.resolveActivation('userchamp', _sid, process.env, {
+      personaStateDir: _sDir,
+      defaultLevelFn: typeof defaultLevel === 'function' ? defaultLevel : null,
+    });
+    if (!_actRes.active) return;
+    const level = _actRes.level;
     const reason = check(input.tool_name, input.tool_input, level, process.env);
     if (reason) {
       const kind = classifyBlockKind(reason);

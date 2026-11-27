@@ -9,6 +9,7 @@ description: >
   [CREW-PUSHBACK severity=hard-block] escalation. Use for /userchamp-triage,
   "triage ticket", "reproduce customer bug", or "draft customer reply".
 argument-hint: "[ticket-id or customer message]"
+disable-model-invocation: true
 ---
 
 # UserChamp Frontline Ticket Triage & Repro Verification (`/userchamp-triage`)

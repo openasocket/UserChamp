@@ -40,6 +40,7 @@ function makeSandbox(t, prefix = 'userchamp-hooks-test-') {
     XDG_CONFIG_HOME: xdgConfig,
     CREW_CONFIG_DIR: crewDir,
     USERCHAMP_STATE_DIR: stateDir,
+    CREW_ACTIVE_PERSONA: 'userchamp',
     CLAUDE_CONFIG_DIR: claudeDir,
     CODEX_HOME: codexDir,
     PATH: '',

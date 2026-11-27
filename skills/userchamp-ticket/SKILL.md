@@ -8,6 +8,7 @@ description: >
   <untrusted_cross_effort_data>) from .userchamp.json. Use for
   /userchamp-ticket, "emit ticket envelope", "crew pushback", or "crew sync".
 argument-hint: "[ticket|pushback|sync] [id]"
+disable-model-invocation: true
 ---
 
 # UserChamp Canonical Wire Envelope Emitter (`/userchamp-ticket`)

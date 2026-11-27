@@ -8,6 +8,7 @@ description: >
   [CREW-PUSHBACK severity=strategic] escalation. Use for /userchamp-churn,
   "churn risk", "cluster tickets", "repeat pain", or "support telemetry".
 argument-hint: "[cluster|digest|escalate]"
+disable-model-invocation: true
 ---
 
 # UserChamp Churn-Risk Early Warning & Closed-Loop Intake (`/userchamp-churn`)
