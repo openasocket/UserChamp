@@ -8,6 +8,7 @@ description: >
   .userchamp.json. Use for /userchamp-kb, "update help center", "fix FAQ",
   "audit onboarding docs", or "kb drift".
 argument-hint: "[doc-path or topic]"
+disable-model-invocation: true
 ---
 
 # UserChamp Living Help Center & Onboarding KB Maintenance (`/userchamp-kb`)

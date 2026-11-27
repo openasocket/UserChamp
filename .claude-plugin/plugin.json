@@ -1,6 +1,6 @@
 {
   "name": "userchamp",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Live frontline customer support, verified bug reproduction, living Help Center docs, churn prevention, and closed-loop user-pain intake into the Crew—empathetic, repro-verified, and protected on the external-human trust boundary.",
   "author": {
     "name": "userchamp contributors"
@@ -15,5 +15,7 @@
     "crew-spark",
     "vibes"
   ],
-  "hooks": ["./hooks/claude-hooks.json"]
+  "hooks": [
+    "./hooks/claude-hooks.json"
+  ]
 }

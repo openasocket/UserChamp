@@ -10,6 +10,7 @@ description: >
   /userchamp-memory, "inspect userchamp memory", "pin memory", "forget memory",
   or "reset memory".
 argument-hint: "[inspect|pin <bucket> <id>|edit <bucket> <id> <text>|forget <bucket> <id>|reset [bucket]]"
+disable-model-invocation: true
 ---
 
 # UserChamp Unified `$CREW_CONFIG_DIR` 3-Tier Memory Control (`/userchamp-memory`)

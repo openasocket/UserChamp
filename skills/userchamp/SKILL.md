@@ -10,6 +10,7 @@ description: >
   "rescue ray", "rescue rae", "support ticket", "triage ticket", "help center",
   "churn risk", or "customer reply". Levels: lite, full (default), paranoid, off.
 argument-hint: "[lite|full|paranoid|off]"
+disable-model-invocation: true
 ---
 
 # UserChamp (`Rescue Ray / Rae`)
