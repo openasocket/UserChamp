@@ -709,6 +709,13 @@ function detectCrewEnsemble(selfId = 'userchamp', cwd = process.cwd(), env = pro
       detected.add(id);
       continue;
     }
+    // Cursor IDE / CLI (.cursor/plugins/<id> & .cursor/skills/<id>)
+    const _cursorBase = (env && env.CURSOR_CONFIG_DIR) ? path.resolve(String(env.CURSOR_CONFIG_DIR)) : path.join(home, '.cursor');
+    if (fs.existsSync(path.join(_cursorBase, 'plugins', id)) || fs.existsSync(path.join(_cursorBase, 'skills', id))) {
+      detected.add(id);
+      continue;
+    }
+
     if (
       fs.existsSync(path.join(xdgConfig, 'opencode', 'plugins', `${id}.mjs`)) ||
       fs.existsSync(path.join(home, '.config', 'opencode', 'plugins', `${id}.mjs`))

@@ -1225,15 +1225,16 @@ test('Hermetic scripts/install-all.js: buildSafeSpawnSpec (RT-GATE-10), mergeGro
   );
   fs.writeFileSync(path.join(homeDir, '.grok', 'config.toml'), '[plugins]\nenabled = ["rainmaker"]\n');
 
-  // Seed remaining 5 harnesses so all 8 harnesses sync in isolated fake $HOME
+  // Seed remaining 6 harnesses so all 9 harnesses sync in isolated fake $HOME
   fs.mkdirSync(path.join(homeDir, '.gemini', 'config', 'plugins'), { recursive: true });
   fs.mkdirSync(path.join(homeDir, '.gemini', 'extensions'), { recursive: true });
   fs.mkdirSync(path.join(homeDir, '.copilot'), { recursive: true });
   fs.mkdirSync(path.join(homeDir, '.pi', 'agent', 'extensions'), { recursive: true });
   fs.mkdirSync(path.join(xdgConfig, 'opencode'), { recursive: true });
+  fs.mkdirSync(path.join(homeDir, '.cursor'), { recursive: true });
 
   const report = installer.syncAllHarnesses({ env, dryRun: false });
-  assert.equal(report.results.length, 8);
+  assert.equal(report.results.length, 9);
   assert.equal(report.results.every((r) => r.detected === true), true);
 
   // Verify Claude Code pruned 0.0.1 and kept current version only
