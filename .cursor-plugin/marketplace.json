@@ -1,0 +1,17 @@
+{
+  "name": "userchamp",
+  "owner": {
+    "name": "userchamp contributors"
+  },
+  "metadata": {
+    "description": "Live frontline customer support, verified bug reproduction, living Help Center docs, churn prevention, and closed-loop user-pain intake into the Crew—empathetic, repro-verified, and protected on the external-human trust boundary.",
+    "version": "0.1.1"
+  },
+  "plugins": [
+    {
+      "name": "userchamp",
+      "source": "./",
+      "description": "Live frontline customer support, verified bug reproduction, living Help Center docs, churn prevention, and closed-loop user-pain intake into the Crew—empathetic, repro-verified, and protected on the external-human trust boundary."
+    }
+  ]
+}

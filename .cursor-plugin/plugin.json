@@ -1,0 +1,24 @@
+{
+  "name": "userchamp",
+  "displayName": "UserChamp",
+  "version": "0.1.1",
+  "description": "Live frontline customer support, verified bug reproduction, living Help Center docs, churn prevention, and closed-loop user-pain intake into the Crew—empathetic, repro-verified, and protected on the external-human trust boundary.",
+  "author": {
+    "name": "userchamp contributors"
+  },
+  "license": "AGPL-3.0-only",
+  "keywords": [
+    "customer-support",
+    "customer-success",
+    "triage",
+    "help-center",
+    "churn-prevention",
+    "multi-agent-crew",
+    "crew-spark",
+    "vibes"
+  ],
+  "rules": "./rules",
+  "skills": "./skills",
+  "agents": "./agents",
+  "hooks": "./hooks/cursor-hooks.json"
+}
