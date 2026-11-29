@@ -258,6 +258,22 @@ test('Exact switch-hint in hooks/lib.js, exact shared description pitch across p
     'hooks/lib.js must contain the exact switch-hint string'
   );
 
+  // Exact shared version across package.json and all versioned manifests
+  const pkgVersion = readJson('package.json').version;
+  assert.match(pkgVersion, /^\d+\.\d+\.\d+$/);
+  const manifestVersions = [
+    ['crew-persona.json', readJson('crew-persona.json').version],
+    ['gemini-extension.json', readJson('gemini-extension.json').version],
+    ['.claude-plugin/plugin.json', readJson('.claude-plugin/plugin.json').version],
+    ['.codex-plugin/plugin.json', readJson('.codex-plugin/plugin.json').version],
+    ['.cursor-plugin/plugin.json', readJson('.cursor-plugin/plugin.json').version],
+    ['.cursor-plugin/marketplace.json', readJson('.cursor-plugin/marketplace.json').metadata.version],
+    ['.github/plugin/plugin.json', readJson('.github/plugin/plugin.json').version],
+  ];
+  for (const [label, ver] of manifestVersions) {
+    assert.equal(ver, pkgVersion, `Version mismatch in ${label}: expected ${pkgVersion}, got ${ver}`);
+  }
+
   // Exact shared description pitch across package.json, all 8 harness manifests, and README.md
   const pitch = readJson('package.json').description;
   assert.ok(typeof pitch === 'string' && pitch.length > 40);

@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 'use strict';
+
+const { migrateCodexConfig } = require('./codex-config');
 const { syncCursorHarness, mergeCursorHooksJson } = require('./cursor-sync');
 // Cross-platform (Windows, macOS, Linux) hermetic auto-discovery installer & updater
 // for UserChamp (Rescue Ray / Rae).
@@ -24,6 +26,12 @@ const {
   getCrewConfigDir,
   validatePersonaDescriptorFile,
 } = require('../hooks/ensemble');
+const {
+  normalizeToolingMode,
+  normalizeExplicitFlagMode,
+  resolveToolingIntegrationOptions,
+  persistToolingConfig,
+} = require('../hooks/tooling');
 
 const ROOT = path.resolve(__dirname, '..');
 const PLUGIN_ID = 'userchamp';
@@ -659,6 +667,7 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
 }
 
 function syncCodex(binPath, home, version, opts) {
+  migrateCodexConfig({ home, env: opts.env, binary: binPath, dryRun: opts.dryRun });
   const codexRoot = (opts.env && opts.env.CODEX_HOME) || path.join(home, '.codex');
   const hasDir = fs.existsSync(codexRoot);
   if (!binPath && !hasDir) {
@@ -1144,28 +1153,107 @@ function registerPersonaPresence(options = {}) {
   };
 }
 
+function parseCliArgs(argv = []) {
+  const opts = {
+    dryRun: false,
+    json: false,
+    help: false,
+    pullRemote: true,
+    sloptimizeMode: undefined,
+    graphNavigationMode: undefined,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--dry-run') opts.dryRun = true;
+    else if (arg === '--json') opts.json = true;
+    else if (arg === '--help' || arg === '-h') opts.help = true;
+    else if (arg === '--no-pull') opts.pullRemote = false;
+    else if (arg === '--sloptimize') opts.sloptimizeMode = 'enabled';
+    else if (arg === '--no-sloptimize') opts.sloptimizeMode = 'disabled';
+    else if (arg.startsWith('--sloptimize=')) {
+      opts.sloptimizeMode = normalizeExplicitFlagMode(
+        arg.slice('--sloptimize='.length),
+        '--sloptimize'
+      );
+    } else if (arg === '--graph-nav') opts.graphNavigationMode = 'enabled';
+    else if (arg === '--no-graph-nav') opts.graphNavigationMode = 'disabled';
+    else if (arg.startsWith('--graph-nav=')) {
+      opts.graphNavigationMode = normalizeExplicitFlagMode(
+        arg.slice('--graph-nav='.length),
+        '--graph-nav'
+      );
+    } else {
+      throw new Error(`Unknown installer option: ${String(arg).slice(0, 80)}`);
+    }
+  }
+
+  return opts;
+}
+
+function formatHelpText() {
+  return [
+    'Usage: node scripts/install-all.js [options]',
+    '',
+    'Options:',
+    '  --dry-run                         Plan sync without writing files or running harness CLIs',
+    '  --json                            Emit machine-readable JSON sync report',
+    '  --no-pull                         Skip remote pull (accepted for Crew installer parity)',
+    '  --sloptimize[=auto|enabled|disabled]',
+    '                                    Configure SlopTimize (`st`) token-savings policy (default: CREW_SLOPTIMIZE_MODE or auto)',
+    '  --no-sloptimize                   Disable SlopTimize (`st`) token savings (alias for --sloptimize=disabled)',
+    '  --graph-nav[=auto|enabled|disabled]',
+    '                                    Configure RustyGraphify graph-navigation policy (default: CREW_GRAPH_NAVIGATION_MODE or auto)',
+    '  --no-graph-nav                    Disable graph navigation (alias for --graph-nav=disabled)',
+    '  -h, --help                        Show this help message',
+  ].join('\n');
+}
+
 function syncAllHarnesses(options = {}) {
   const env = options.env || process.env;
   const dryRun = Boolean(options.dryRun);
   const home = getHomeDir(env);
   const version = readCurrentVersion();
   const commitSha = getLatestCommitSha(env);
-  const registry = registerPersonaPresence({ env, dryRun });
+  const resolvedTooling = resolveToolingIntegrationOptions({
+    env,
+    sloptimizeMode: options.sloptimizeMode,
+    graphNavigationMode: options.graphNavigationMode,
+    sloptimizePromptPath: options.sloptimizePromptPath,
+    graphNavigationPromptPath: options.graphNavigationPromptPath,
+  });
+  const tooling = persistToolingConfig(resolvedTooling, { env, dryRun });
+  const effectiveEnv = {
+    ...env,
+    CREW_SLOPTIMIZE_MODE: resolvedTooling.sloptimize,
+    CREW_GRAPH_NAVIGATION_MODE: resolvedTooling.graphNavigation,
+  };
+  if (resolvedTooling.sloptimizePromptPath) {
+    effectiveEnv.CREW_SLOPTIMIZE_PROMPT = resolvedTooling.sloptimizePromptPath;
+  }
+  if (resolvedTooling.graphNavigationPromptPath) {
+    effectiveEnv.CREW_GRAPH_NAVIGATION_PROMPT = resolvedTooling.graphNavigationPromptPath;
+  }
+  if (resolvedTooling.sloptimize === 'disabled') {
+    effectiveEnv.ST_DISABLED = '1';
+  }
+
+  const registry = registerPersonaPresence({ env: effectiveEnv, dryRun });
 
   const bins = {
-    claude: findBinaryOnPath('claude', env),
-    codex: findBinaryOnPath('codex', env),
-    copilot: findBinaryOnPath('copilot', env),
-    grok: findBinaryOnPath('grok', env),
-    agy: findBinaryOnPath('agy', env),
-    gemini: findBinaryOnPath('gemini', env),
-    pi: findBinaryOnPath('pi', env),
-    omp: findBinaryOnPath('omp', env),
-    opencode: findBinaryOnPath('opencode', env),
-    kilo: findBinaryOnPath('kilo', env),
+    claude: findBinaryOnPath('claude', effectiveEnv),
+    codex: findBinaryOnPath('codex', effectiveEnv),
+    copilot: findBinaryOnPath('copilot', effectiveEnv),
+    grok: findBinaryOnPath('grok', effectiveEnv),
+    agy: findBinaryOnPath('agy', effectiveEnv),
+    gemini: findBinaryOnPath('gemini', effectiveEnv),
+    pi: findBinaryOnPath('pi', effectiveEnv),
+    omp: findBinaryOnPath('omp', effectiveEnv),
+    opencode: findBinaryOnPath('opencode', effectiveEnv),
+    kilo: findBinaryOnPath('kilo', effectiveEnv),
   };
 
-  const opts = { env, dryRun };
+  const opts = { env: effectiveEnv, dryRun };
   const results = [
     syncClaudeCode(bins.claude, home, version, commitSha, opts),
     syncCodex(bins.codex, home, version, opts),
@@ -1174,7 +1262,7 @@ function syncAllHarnesses(options = {}) {
     syncGeminiCli(bins.gemini, home, version, opts),
     syncCopilotCli(bins.copilot, home, version, opts),
     ...syncPiAndOpenCode(bins, home, version, opts),
-    syncCursorHarness({ rootDir: ROOT, pluginId: 'userchamp', version, env, home, dryRun, syncItems: SYNC_ITEMS }),
+    syncCursorHarness({ rootDir: ROOT, pluginId: 'userchamp', version, env: effectiveEnv, home, dryRun, syncItems: SYNC_ITEMS }),
   ];
 
   return {
@@ -1183,6 +1271,7 @@ function syncAllHarnesses(options = {}) {
     version,
     platform: `${process.platform} (${os.arch()})`,
     dryRun,
+    tooling,
     registry,
     results,
   };
@@ -1199,6 +1288,9 @@ function formatSyncReport(report) {
     lines.push(`  ${icon} ${name} : ${r.action}`);
   }
   lines.push('─'.repeat(90));
+  if (report.tooling) {
+    lines.push(`  Tooling policy   : ${report.tooling.action}`);
+  }
   if (report.registry) {
     lines.push(`  Persona registry : ${report.registry.action}`);
   }
@@ -1210,12 +1302,25 @@ function formatSyncReport(report) {
 }
 
 if (require.main === module) {
-  const args = process.argv.slice(2);
-  const dryRun = args.includes('--dry-run');
-  const asJson = args.includes('--json');
+  let cliOpts;
+  try {
+    cliOpts = parseCliArgs(process.argv.slice(2));
+  } catch (err) {
+    process.stderr.write(`Error: ${err && err.message ? err.message : String(err)}\n`);
+    process.exit(1);
+  }
 
-  const report = syncAllHarnesses({ dryRun });
-  if (asJson) {
+  if (cliOpts.help) {
+    process.stdout.write(formatHelpText() + '\n');
+    process.exit(0);
+  }
+
+  const report = syncAllHarnesses({
+    dryRun: cliOpts.dryRun,
+    sloptimizeMode: cliOpts.sloptimizeMode,
+    graphNavigationMode: cliOpts.graphNavigationMode,
+  });
+  if (cliOpts.json) {
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   } else {
     process.stdout.write(formatSyncReport(report) + '\n');
@@ -1240,6 +1345,11 @@ module.exports = {
   getCrewConfigDir,
   validatePersonaManifest,
   registerPersonaPresence,
+  parseCliArgs,
+  formatHelpText,
+  normalizeToolingMode,
+  resolveToolingIntegrationOptions,
+  persistToolingConfig,
   syncAllHarnesses,
   formatSyncReport,
 };

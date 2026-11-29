@@ -17,7 +17,7 @@ const prompt = require('../hooks/prompt');
 const installer = require('../scripts/install-all');
 
 function makeSandbox(t, prefix = 'userchamp-hooks-test-') {
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   t.after(() => {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });

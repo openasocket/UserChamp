@@ -32,6 +32,7 @@ test('Cursor plugin manifests, .mdc rule, and cursor-hooks.json match package.js
   assert.strictEqual(cursorPlugin.agents, './agents');
 
   assert.strictEqual(cursorMp.name, 'userchamp');
+  assert.strictEqual(cursorMp.metadata.version, pkg.version);
   assert.strictEqual(cursorMp.plugins[0].name, 'userchamp');
   assert.strictEqual(cursorMp.plugins[0].source, './');
 
@@ -137,14 +138,16 @@ test('Cursor sync installs plugin/skills/agents/rules, preserves sibling hooks i
   delete env.CODEX_HOME;
   delete env.CREW_SOLO_PERSONA;
 
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+
   // Dry run leaves disk untouched
-  const dry = syncCursorHarness({ rootDir: ROOT, pluginId: 'userchamp', version: '0.1.1', env, home: tmpHome, dryRun: true });
+  const dry = syncCursorHarness({ rootDir: ROOT, pluginId: 'userchamp', version: pkgVersion, env, home: tmpHome, dryRun: true });
   assert.strictEqual(dry.detected, true);
   assert.strictEqual(dry.status, 'would-sync');
   assert.strictEqual(fs.existsSync(path.join(cursorDir, 'plugins', 'userchamp')), false);
 
   // Live sync writes plugin, rule, skills, agents, and merges hooks.json without clobbering user hooks
-  const live = syncCursorHarness({ rootDir: ROOT, pluginId: 'userchamp', version: '0.1.1', env, home: tmpHome, dryRun: false });
+  const live = syncCursorHarness({ rootDir: ROOT, pluginId: 'userchamp', version: pkgVersion, env, home: tmpHome, dryRun: false });
   assert.strictEqual(live.detected, true);
   assert.strictEqual(live.status, 'synced');
   assert.strictEqual(fs.existsSync(path.join(cursorDir, 'plugins', 'userchamp', '.cursor-plugin', 'plugin.json')), true);
