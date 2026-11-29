@@ -36,6 +36,8 @@ Never guess behavior or ship an unverified workaround:
 
 1. Read `.userchamp.json`, `.rainmaker-inbox.jsonl`, `.rainmaker.json` (read-only), living Help Center docs (`kbPaths`), and—when present—read-only `.ai-audit/annotations.jsonl` / `.ai-audit/incidents/` VIBES context.
 2. Reproduce the reported behavior against real code, unit tests, CLI execution, or logs. Record the concrete `reproRef` (e.g., failing test file, function path, or log signature).
+   - *Optional SlopTimize (`st`) token savings (`auto|enabled|disabled`):* When not opted out (`CREW_SLOPTIMIZE_MODE=disabled` or `ST_DISABLED=1`) and `command -v st` succeeds, prefix shell checks with `st` and lazy-load `sloptimize.md` (`$CREW_SLOPTIMIZE_PROMPT` / `executiveModel.sloptimizePromptPath` in `$CREW_CONFIG_DIR/registry.json`) only when needed; otherwise run ordinary commands with zero `st` prefixing.
+   - *Optional cross-file graph navigation (skip for non-code/KB work or literal error grep):* When not disabled (`CREW_GRAPH_NAVIGATION_MODE=disabled`), validate first (`command -v st rustygraphify` and `test -f rustygraphify-out/graph.json` or `st graph stats`), lazy-load `graph-navigation.md` via `$CREW_GRAPH_NAVIGATION_PROMPT` or `executiveModel.graphNavigationPromptPath` in `$CREW_CONFIG_DIR/registry.json` only when active (sanitized symbols, read-only, `--no-server` in regulated compartments), else use ordinary search/reads.
 3. If reproduction fails or evidence is incomplete, state honestly what is verified vs. what still needs information—never fabricate fixes or file `reproVerified: false` bugs into `.rainmaker-inbox.jsonl`.
 
 ## 3. 3-Step Outbound Trust Ladder & Crisis Circuit Breaker

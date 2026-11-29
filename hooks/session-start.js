@@ -33,6 +33,10 @@ const {
   HARD_INJECT_MAX_TOKENS,
   selectMemoriesForTurn,
 } = require('./memory');
+const {
+  evaluateToolingState,
+  formatToolingRuntimeHint,
+} = require('./tooling');
 
 function buildQueryContext(cfg, input) {
   const tags = [];
@@ -90,6 +94,15 @@ function buildSessionStartContext(input = {}, env = process.env) {
 
   const ensembleInfo = detectCrewEnsemble('userchamp', cwd, env);
   let text = formatEnsembleRules(rules(level, persona), ensembleInfo);
+
+  try {
+    const toolingHint = formatToolingRuntimeHint(evaluateToolingState({ cwd, env }));
+    if (toolingHint) {
+      text += '\n\n' + toolingHint;
+    }
+  } catch {
+    // Best-effort runtime tooling hint
+  }
 
   try {
     const spark = detectSparkConfig(cwd);
