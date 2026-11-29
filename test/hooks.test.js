@@ -1304,7 +1304,7 @@ test('§4.5 Dynamic Self-Describing Persona Manifest, atomic registry presence (
   assert.equal(manifest.squad, 'ops');
   assert.equal(manifest.pipelinePriority, 100);
   assert.equal(manifest.storeFile, '.userchamp.json');
-  assert.equal(manifest.wireEnvelope, '[USERCHAMP-TICKET]');
+  assert.equal(manifest.wireEnvelope, '[USERCHAMP-RESOLUTION]');
   assert.deepEqual(manifest.alterEgos, [
     { id: 'ray', name: 'Rescue Ray' },
     { id: 'rae', name: 'Rescue Rae' },

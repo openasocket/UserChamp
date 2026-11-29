@@ -7,7 +7,7 @@
   "squad": "ops",
   "pipelinePriority": 100,
   "storeFile": ".userchamp.json",
-  "wireEnvelope": "[USERCHAMP-TICKET]",
+  "wireEnvelope": "[USERCHAMP-RESOLUTION]",
   "alterEgos": [
     {
       "id": "ray",

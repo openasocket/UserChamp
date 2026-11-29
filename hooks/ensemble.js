@@ -413,7 +413,7 @@ function validatePersonaDescriptorFile(filePath, options = {}) {
 
     const wireEnvelope = typeof parsed.wireEnvelope === 'string' ? parsed.wireEnvelope.trim() : '';
     if (!WIRE_ENVELOPE_RE.test(wireEnvelope)) {
-      errors.push('wireEnvelope must be a bracketed uppercase tag (e.g. [USERCHAMP-TICKET]).');
+      errors.push('wireEnvelope must be a bracketed uppercase tag (e.g. [USERCHAMP-RESOLUTION]).');
     }
 
     if (!Array.isArray(parsed.alterEgos) || parsed.alterEgos.length === 0) {
