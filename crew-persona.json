@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "userchamp",
   "handle": "UserChamp",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "kind": "universal",
   "squad": "ops",
   "pipelinePriority": 100,

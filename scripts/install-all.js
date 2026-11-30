@@ -3,6 +3,12 @@
 
 const { migrateCodexConfig } = require('./codex-config');
 const { syncCursorHarness, mergeCursorHooksJson } = require('./cursor-sync');
+const {
+  normalizeAntigravityMode,
+  resolveAntigravityMode,
+  applyAntigravityPluginMode,
+  syncAntigravityGlobalRule,
+} = require('./antigravity-mode');
 // Cross-platform (Windows, macOS, Linux) hermetic auto-discovery installer & updater
 // for UserChamp (Rescue Ray / Rae).
 // Zero external dependencies, Node >=18.
@@ -891,6 +897,10 @@ function syncAntigravity(binPath, home, version, opts) {
   const agyPluginsRoot = path.join(home, '.gemini', 'config', 'plugins');
   const agyPluginDir = path.join(agyPluginsRoot, PLUGIN_ID);
   const hasDir = fs.existsSync(agyPluginsRoot);
+  const antigravityMode = resolveAntigravityMode(
+    { antigravityMode: opts && opts.antigravityMode },
+    opts && opts.env
+  );
   if (!binPath && !hasDir) {
     return { harness: 'Antigravity CLI', detected: false, action: 'skipped (not installed)' };
   }
@@ -899,21 +909,36 @@ function syncAntigravity(binPath, home, version, opts) {
       harness: 'Antigravity CLI',
       detected: true,
       binary: binPath || agyPluginDir,
-      action: `would update to v${version}`,
+      action: `would update to v${version} (mode=${antigravityMode})`,
     };
   }
 
   if (binPath) {
     runCliSafe(binPath, ['plugin', 'install', REPO_URL], opts.env);
   }
-  if (hasDir || fs.existsSync(agyPluginDir)) {
+  let hasPluginDir = false;
+  try {
+    fs.lstatSync(agyPluginDir);
+    hasPluginDir = true;
+  } catch {
+    hasPluginDir = false;
+  }
+  if (hasDir || hasPluginDir) {
+    if (hasPluginDir && fs.lstatSync(agyPluginDir).isSymbolicLink()) {
+      throw new Error(`Anti-hijack violation: Antigravity pluginDir must not be a symlink (${agyPluginDir})`);
+    }
     copyTreeFiltered(ROOT, agyPluginDir);
+    hasPluginDir = true;
+  }
+  if (hasPluginDir) {
+    applyAntigravityPluginMode(agyPluginDir, antigravityMode);
+    syncAntigravityGlobalRule(home, antigravityMode);
   }
   return {
     harness: 'Antigravity CLI',
     detected: true,
     binary: binPath || agyPluginDir,
-    action: `synced ~/.gemini/config/plugins/${PLUGIN_ID} -> v${version}`,
+    action: `synced ~/.gemini/config/plugins/${PLUGIN_ID} -> v${version} (mode=${antigravityMode})`,
   };
 }
 
@@ -1161,6 +1186,7 @@ function parseCliArgs(argv = []) {
     pullRemote: true,
     sloptimizeMode: undefined,
     graphNavigationMode: undefined,
+    antigravityMode: undefined,
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -1182,6 +1208,18 @@ function parseCliArgs(argv = []) {
       opts.graphNavigationMode = normalizeExplicitFlagMode(
         arg.slice('--graph-nav='.length),
         '--graph-nav'
+      );
+    } else if (arg === '--antigravity-skills') {
+      opts.antigravityMode = 'skills';
+    } else if (arg === '--antigravity-agents') {
+      opts.antigravityMode = 'agents';
+    } else if (arg === '--antigravity-mode') {
+      throw new Error('Invalid --antigravity-mode: expected skills or agents');
+    } else if (arg.startsWith('--antigravity-mode=')) {
+      opts.antigravityMode = normalizeAntigravityMode(
+        arg.slice('--antigravity-mode='.length),
+        '--antigravity-mode',
+        { requireValue: true }
       );
     } else {
       throw new Error(`Unknown installer option: ${String(arg).slice(0, 80)}`);
@@ -1205,6 +1243,10 @@ function formatHelpText() {
     '  --graph-nav[=auto|enabled|disabled]',
     '                                    Configure RustyGraphify graph-navigation policy (default: CREW_GRAPH_NAVIGATION_MODE or auto)',
     '  --no-graph-nav                    Disable graph navigation (alias for --graph-nav=disabled)',
+    '  --antigravity-mode=<skills|agents>',
+    '                                    Set Antigravity mode: skills (1x default, moves agents/ to agents.disabled/) or agents (4x custom agents)',
+    '  --antigravity-skills              Use 1x skills mode on Antigravity (alias for --antigravity-mode=skills)',
+    '  --antigravity-agents              Use 4x custom agents mode on Antigravity (alias for --antigravity-mode=agents)',
     '  -h, --help                        Show this help message',
   ].join('\n');
 }
@@ -1215,6 +1257,7 @@ function syncAllHarnesses(options = {}) {
   const home = getHomeDir(env);
   const version = readCurrentVersion();
   const commitSha = getLatestCommitSha(env);
+  const antigravityMode = resolveAntigravityMode(options, env);
   const resolvedTooling = resolveToolingIntegrationOptions({
     env,
     sloptimizeMode: options.sloptimizeMode,
@@ -1253,7 +1296,7 @@ function syncAllHarnesses(options = {}) {
     kilo: findBinaryOnPath('kilo', effectiveEnv),
   };
 
-  const opts = { env: effectiveEnv, dryRun };
+  const opts = { env: effectiveEnv, dryRun, antigravityMode };
   const results = [
     syncClaudeCode(bins.claude, home, version, commitSha, opts),
     syncCodex(bins.codex, home, version, opts),
@@ -1271,6 +1314,7 @@ function syncAllHarnesses(options = {}) {
     version,
     platform: `${process.platform} (${os.arch()})`,
     dryRun,
+    antigravityMode,
     tooling,
     registry,
     results,
@@ -1288,6 +1332,9 @@ function formatSyncReport(report) {
     lines.push(`  ${icon} ${name} : ${r.action}`);
   }
   lines.push('─'.repeat(90));
+  if (report.antigravityMode) {
+    lines.push(`  Antigravity mode : ${report.antigravityMode}`);
+  }
   if (report.tooling) {
     lines.push(`  Tooling policy   : ${report.tooling.action}`);
   }
@@ -1319,6 +1366,7 @@ if (require.main === module) {
     dryRun: cliOpts.dryRun,
     sloptimizeMode: cliOpts.sloptimizeMode,
     graphNavigationMode: cliOpts.graphNavigationMode,
+    antigravityMode: cliOpts.antigravityMode,
   });
   if (cliOpts.json) {
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
@@ -1350,6 +1398,10 @@ module.exports = {
   normalizeToolingMode,
   resolveToolingIntegrationOptions,
   persistToolingConfig,
+  normalizeAntigravityMode,
+  resolveAntigravityMode,
+  applyAntigravityPluginMode,
+  syncAntigravityGlobalRule,
   syncAllHarnesses,
   formatSyncReport,
 };
