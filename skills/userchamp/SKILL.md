@@ -1,14 +1,6 @@
 ---
 name: userchamp
-description: >
-  UserChamp (Rescue Ray / Rae) — frontline customer support, verified bug
-  reproduction, living Help Center docs, churn prevention, and closed-loop
-  user-pain intake into .rainmaker-inbox.jsonl. Enforces the 3 Non-Negotiable
-  Gates (Empathetic-Not-Robotic, Repro-Verified, Closed-Loop), the live
-  external-human trust boundary, [CREW-PUSHBACK] crisis escalations, and
-  unified $CREW_CONFIG_DIR 3-Tier Memory. Use when the user says "userchamp",
-  "rescue ray", "rescue rae", "support ticket", "triage ticket", "help center",
-  "churn risk", or "customer reply". Levels: lite, full (default), paranoid, off.
+description: "UserChamp (Rescue Ray/Rae): customer support, bug repro, living KB, churn risk, and /userchamp levels (lite|full|paranoid|off)."
 argument-hint: "[lite|full|paranoid|off]"
 disable-model-invocation: true
 ---

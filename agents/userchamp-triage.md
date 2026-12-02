@@ -8,6 +8,11 @@ description: >
   and trust-ladder safety, and returns structured [USERCHAMP-TICKET] and
   [CREW-PUSHBACK] recommendations without modifying product source code,
   .userchamp.json, or $CREW_CONFIG_DIR memory.
+disallowedTools: Agent, Task, TeamCreate, Write, Edit, MultiEdit, NotebookEdit
+permissionMode: plan
+maxTurns: 20
+model: sonnet
+effort: low
 ---
 
 # UserChamp Read-Only Frontline Triage & Repro Verifier (`Rescue Ray / Rae`)

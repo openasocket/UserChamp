@@ -31,7 +31,7 @@ test('8-harness manifest parity, hook file placement, and OpenCode + Pi ESM adap
     assert.ok(Array.isArray(claudeHooks.hooks[ev]) && claudeHooks.hooks[ev].length > 0, `Missing ${ev} in hooks/claude-hooks.json`);
   }
 
-  // Claude Code & Codex reference hooks/claude-hooks.json
+  // Claude Code references hooks/claude-hooks.json; Codex plugin_hooks is removed
   const claudePlugin = readJson('.claude-plugin/plugin.json');
   assert.ok(
     Array.isArray(claudePlugin.hooks) &&
@@ -39,11 +39,16 @@ test('8-harness manifest parity, hook file placement, and OpenCode + Pi ESM adap
     '.claude-plugin/plugin.json must reference hooks/claude-hooks.json'
   );
   const codexPlugin = readJson('.codex-plugin/plugin.json');
-  assert.equal(codexPlugin.hooks, './hooks/claude-hooks.json');
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(codexPlugin, 'hooks'),
+    false,
+    '.codex-plugin/plugin.json must NOT contain dead "hooks" field'
+  );
   assert.equal(codexPlugin.skills, './skills/');
 
-  // Root plugin.json, skills/plugin.json, and .github/plugin/plugin.json MUST have NO hooks key
-  for (const noHooksManifest of ['plugin.json', 'skills/plugin.json', '.github/plugin/plugin.json']) {
+  // Stray skills/plugin.json MUST NOT exist; root plugin.json and .github/plugin/plugin.json MUST have NO hooks key
+  assert.equal(exists('skills/plugin.json'), false, 'stray skills/plugin.json must NOT exist');
+  for (const noHooksManifest of ['plugin.json', '.github/plugin/plugin.json']) {
     const parsed = readJson(noHooksManifest);
     assert.equal(
       Object.prototype.hasOwnProperty.call(parsed, 'hooks'),
@@ -51,13 +56,15 @@ test('8-harness manifest parity, hook file placement, and OpenCode + Pi ESM adap
       `${noHooksManifest} must NOT contain a "hooks" key`
     );
   }
-  assert.equal(readJson('plugin.json').skills, './skills');
-  assert.equal(readJson('skills/plugin.json').skills, './');
+  const rootPlugin = readJson('plugin.json');
+  assert.equal(rootPlugin.skills, './skills');
+  assert.equal(rootPlugin.agents, './agents');
+  assert.equal(rootPlugin.version, readJson('package.json').version);
   assert.equal(readJson('.github/plugin/plugin.json').skills, './skills');
 
-  // Grok points to ./skills
+  // Grok points to ./
   const grokMarketplace = readJson('.grok-plugin/marketplace.json');
-  assert.equal(grokMarketplace.plugins[0].source, './skills');
+  assert.equal(grokMarketplace.plugins[0].source, './');
 
   // Gemini CLI has contextFileName: "AGENTS.md"
   const geminiExt = readJson('gemini-extension.json');
@@ -106,13 +113,18 @@ test('Every file listed in SPEC.md exists on disk and all vendored Ray/Rae light
     'agents/userchamp.md',
     'agents/userchamp-triage.md',
     // Skills
-    'skills/plugin.json',
     'skills/userchamp/SKILL.md',
+    'skills/userchamp/agents/openai.yaml',
     'skills/userchamp-triage/SKILL.md',
+    'skills/userchamp-triage/agents/openai.yaml',
     'skills/userchamp-kb/SKILL.md',
+    'skills/userchamp-kb/agents/openai.yaml',
     'skills/userchamp-churn/SKILL.md',
+    'skills/userchamp-churn/agents/openai.yaml',
     'skills/userchamp-ticket/SKILL.md',
+    'skills/userchamp-ticket/agents/openai.yaml',
     'skills/userchamp-memory/SKILL.md',
+    'skills/userchamp-memory/agents/openai.yaml',
     // Hooks
     'hooks/claude-hooks.json',
     'hooks/lib.js',
@@ -262,6 +274,7 @@ test('Exact switch-hint in hooks/lib.js, exact shared description pitch across p
   const pkgVersion = readJson('package.json').version;
   assert.match(pkgVersion, /^\d+\.\d+\.\d+$/);
   const manifestVersions = [
+    ['plugin.json', readJson('plugin.json').version],
     ['crew-persona.json', readJson('crew-persona.json').version],
     ['gemini-extension.json', readJson('gemini-extension.json').version],
     ['.claude-plugin/plugin.json', readJson('.claude-plugin/plugin.json').version],
@@ -280,7 +293,6 @@ test('Exact switch-hint in hooks/lib.js, exact shared description pitch across p
 
   const manifestPitches = [
     ['plugin.json', readJson('plugin.json').description],
-    ['skills/plugin.json', readJson('skills/plugin.json').description],
     ['gemini-extension.json', readJson('gemini-extension.json').description],
     ['.claude-plugin/plugin.json', readJson('.claude-plugin/plugin.json').description],
     ['.claude-plugin/marketplace.json (top)', readJson('.claude-plugin/marketplace.json').description],
@@ -324,7 +336,6 @@ test('Exact switch-hint in hooks/lib.js, exact shared description pitch across p
     '.crew/sparks.example.yaml',
     'agents/userchamp.md',
     'agents/userchamp-triage.md',
-    'skills/plugin.json',
     'skills/userchamp/SKILL.md',
     'skills/userchamp-triage/SKILL.md',
     'skills/userchamp-kb/SKILL.md',

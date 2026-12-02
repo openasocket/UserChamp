@@ -1,13 +1,6 @@
 ---
 name: userchamp-triage
-description: >
-  Branch 1 of UserChamp (Rescue Ray / Rae): Live frontline ticket intake,
-  mandatory <untrusted_external_human_data> wrapping, spoofed wire-tag
-  stripping, Luhn PCI/CUI/HIPAA/FinSec/PII scrubbing, code/log/read-only
-  .ai-audit/ bug reproduction verification, 3-Step Outbound Trust Ladder
-  selection (default Step 1 Draft-Only), and Crisis Circuit Breaker
-  [CREW-PUSHBACK severity=hard-block] escalation. Use for /userchamp-triage,
-  "triage ticket", "reproduce customer bug", or "draft customer reply".
+description: "Triage customer tickets safely: isolate untrusted text, verify code/log repro, pick outbound trust step, and trip Crisis Breaker."
 argument-hint: "[ticket-id or customer message]"
 disable-model-invocation: true
 ---

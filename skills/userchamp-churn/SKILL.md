@@ -1,12 +1,6 @@
 ---
 name: userchamp-churn
-description: >
-  Branch 3 of UserChamp (Rescue Ray / Rae): Repeat-pain clustering, churn-risk
-  early warning, sentiment and reopen-rate monitoring, local guard/reopen/GRPO
-  telemetry digest, deduplicated <4096B LF-only .rainmaker-inbox.jsonl intake,
-  PropellerHead post-mortem routing with Tier-2 causal-graph.jsonl lineage, and
-  [CREW-PUSHBACK severity=strategic] escalation. Use for /userchamp-churn,
-  "churn risk", "cluster tickets", "repeat pain", or "support telemetry".
+description: "Cluster repeat customer pain and churn risk, digest reopen/GRPO telemetry, queue .rainmaker-inbox.jsonl, and route post-mortems."
 argument-hint: "[cluster|digest|escalate]"
 disable-model-invocation: true
 ---

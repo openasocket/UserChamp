@@ -19,7 +19,7 @@ UserChamp/
 ├── SPEC.md                          # This engineering specification
 ├── CREW_PROTOCOL.md                 # 13-persona Crew wire protocol, single-owner store, trust boundary & unified 3-Tier Memory spec
 ├── LICENSE                          # Standard MIT license (UserChamp contributors, 2026)
-├── package.json                     # Zero-dependency Node >=18 package ("name": "userchamp", "version": "0.1.4")
+├── package.json                     # Zero-dependency Node >=18 package ("name": "userchamp", "version": "0.1.5")
 ├── favicon.ico                      # Root multi-resolution favicon
 ├── plugin.json                      # Root plugin manifest (skills: "./skills", NO hooks key)
 ├── gemini-extension.json            # Gemini CLI extension manifest (contextFileName: "AGENTS.md")
