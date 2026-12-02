@@ -1,12 +1,6 @@
 ---
 name: userchamp-ticket
-description: >
-  Canonical Crew interop wire envelope emitter for UserChamp (Rescue Ray / Rae).
-  Formats [USERCHAMP-TICKET] (with mandatory 3-line footer), [CREW-PUSHBACK]
-  (critical|strategic|hard-block for EscalationFilter and HeadHoncho), and
-  [CREW-SYNC] cross-team handoffs (wrapping inbound syncs in
-  <untrusted_cross_effort_data>) from .userchamp.json. Use for
-  /userchamp-ticket, "emit ticket envelope", "crew pushback", or "crew sync".
+description: "Emit canonical [USERCHAMP-TICKET], [CREW-PUSHBACK], and [CREW-SYNC] Crew wire envelopes from .userchamp.json."
 argument-hint: "[ticket|pushback|sync] [id]"
 disable-model-invocation: true
 ---

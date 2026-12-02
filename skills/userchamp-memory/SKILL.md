@@ -1,14 +1,6 @@
 ---
 name: userchamp-memory
-description: >
-  Unified $CREW_CONFIG_DIR (~/.config/crew) 3-Tier Memory inspector and human
-  control surface for UserChamp (Rescue Ray / Rae). Enforces the Hard
-  Compliance Compartment Wall (commercial|cmmc|finsec|hipaa) and
-  Anti-Memory-Poisoning Gate (Memory Write Authority), audits Training-Free
-  GRPO scores and injection token budgets (<=800 tok digest + <=1,500-2,500 tok
-  top-K), and executes inspect, pin, edit, forget, and reset workflows. Use for
-  /userchamp-memory, "inspect userchamp memory", "pin memory", "forget memory",
-  or "reset memory".
+description: "Inspect, pin, edit, forget, or reset UserChamp $CREW_CONFIG_DIR 3-Tier Memory with enclave isolation and anti-poisoning checks."
 argument-hint: "[inspect|pin <bucket> <id>|edit <bucket> <id> <text>|forget <bucket> <id>|reset [bucket]]"
 disable-model-invocation: true
 ---

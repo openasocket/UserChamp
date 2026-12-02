@@ -1,12 +1,6 @@
 ---
 name: userchamp-kb
-description: >
-  Branch 2 of UserChamp (Rescue Ray / Rae): Living Help Center, FAQ, and
-  onboarding guide maintenance. Audits docs against real code and CLI behavior,
-  enforces zero false compliance/certification claims, repairs stale or vague
-  explanations that trigger repeat tickets, and records kbUpdates in
-  .userchamp.json. Use for /userchamp-kb, "update help center", "fix FAQ",
-  "audit onboarding docs", or "kb drift".
+description: "Audit and update Help Center, FAQ, and onboarding docs against real code truth, preventing KB drift and false cert claims."
 argument-hint: "[doc-path or topic]"
 disable-model-invocation: true
 ---
