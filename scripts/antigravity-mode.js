@@ -222,11 +222,11 @@ function removeFencedBlock(existingContent) {
   if (!hasBefore && !hasAfter) {
     next = '';
   } else if (!hasBefore) {
-    next = after.replace(/^\r?\n+/, '');
+    next = after.replace(/^(?:\r?\n)+/, '');
   } else if (!hasAfter) {
     next = before.replace(/\s+$/, '') + '\n';
   } else {
-    next = before.replace(/\s+$/, '') + '\n\n' + after.replace(/^\r?\n+/, '');
+    next = before.replace(/\s+$/, '') + '\n\n' + after.replace(/^(?:\r?\n)+/, '');
   }
   return { content: next, found: true };
 }
