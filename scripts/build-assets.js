@@ -542,6 +542,39 @@ function renderBadgePngBuffer(width, height, theme, variantId) {
 }
 
 // ---------------------------------------------------------------------------
+// XML Escaping, Comment Sanitization & Cross-Platform Font Stacks
+// ---------------------------------------------------------------------------
+
+const XML_ESCAPE_MAP = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&apos;',
+};
+
+function escapeXml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str).replace(/[&<>"']/g, (ch) => XML_ESCAPE_MAP[ch]);
+}
+
+function sanitizeXmlComment(str) {
+  const text = str === null || str === undefined ? '' : String(str);
+  if (text.includes('--')) {
+    throw new Error('Invalid XML comment: "--" sequence is forbidden inside XML comments.');
+  }
+  if (text.endsWith('-')) {
+    throw new Error('Invalid XML comment: trailing "-" is forbidden before "-->".');
+  }
+  return text;
+}
+
+const FONT_SERIF = "Didot, 'Bodoni 72', 'Playfair Display', Georgia, serif";
+const FONT_SANS =
+  "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif";
+const FONT_MONO = "'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace";
+
+// ---------------------------------------------------------------------------
 // Crisp Vector SVG Builders (Didot C✦ / Crew✦ House Typography Harmony)
 // ---------------------------------------------------------------------------
 
@@ -557,7 +590,7 @@ function variantAccentSvg(theme, variantId, cx, cy, r) {
       const x2 = (cx + Math.cos(ang) * r1).toFixed(1);
       const y2 = (cy + Math.sin(ang) * r1).toFixed(1);
       rays.push(
-        `    <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${theme.amberHi}" stroke-width="${(r * 0.055).toFixed(1)}" stroke-linecap="round"/>`
+        `    <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${escapeXml(theme.amberHi)}" stroke-width="${(r * 0.055).toFixed(1)}" stroke-linecap="round"/>`
       );
     }
     return rays.join('\n');
@@ -569,10 +602,10 @@ function variantAccentSvg(theme, variantId, cx, cy, r) {
       const ang = Math.PI / 4 + (k * Math.PI) / 2;
       const dx = (cx + Math.cos(ang) * r * 0.98).toFixed(1);
       const dy = (cy + Math.sin(ang) * r * 0.98).toFixed(1);
-      dots.push(`    <circle cx="${dx}" cy="${dy}" r="${(r * 0.045).toFixed(1)}" fill="${theme.amberHi}"/>`);
+      dots.push(`    <circle cx="${dx}" cy="${dy}" r="${(r * 0.045).toFixed(1)}" fill="${escapeXml(theme.amberHi)}"/>`);
     }
     return [
-      `    <circle cx="${cx}" cy="${cy}" r="${arcR}" fill="none" stroke="${theme.tealHi}" stroke-width="${(r * 0.05).toFixed(1)}" stroke-dasharray="${(r * 1.4).toFixed(1)} ${(r * 0.8).toFixed(1)}" stroke-linecap="round"/>`,
+      `    <circle cx="${cx}" cy="${cy}" r="${arcR}" fill="none" stroke="${escapeXml(theme.tealHi)}" stroke-width="${(r * 0.05).toFixed(1)}" stroke-dasharray="${(r * 1.4).toFixed(1)} ${(r * 0.8).toFixed(1)}" stroke-linecap="round"/>`,
       ...dots,
     ].join('\n');
   }
@@ -585,7 +618,7 @@ function variantAccentSvg(theme, variantId, cx, cy, r) {
     const y2 = (cy + Math.sin(ang) * r * 1.04).toFixed(1);
     const col = k % 2 === 0 ? theme.amber : theme.teal;
     ticks.push(
-      `    <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${(r * 0.048).toFixed(1)}" stroke-linecap="round"/>`
+      `    <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${escapeXml(col)}" stroke-width="${(r * 0.048).toFixed(1)}" stroke-linecap="round"/>`
     );
   }
   return ticks.join('\n');
@@ -612,65 +645,69 @@ function lifebuoyEmblemSvg(theme, variantId, cx, cy, r) {
   const strapColor = variantId === 'rae' ? theme.amberHi : theme.amber;
 
   return `  <g>
-    <circle cx="${cx}" cy="${cy}" r="${(r * 0.98).toFixed(1)}" fill="none" stroke="${theme.border}" stroke-width="${(r * 0.03).toFixed(1)}"/>
+    <circle cx="${cx}" cy="${cy}" r="${(r * 0.98).toFixed(1)}" fill="none" stroke="${escapeXml(theme.border)}" stroke-width="${(r * 0.03).toFixed(1)}"/>
 ${variantAccentSvg(theme, variantId, cx, cy, r)}
-    <circle cx="${cx}" cy="${cy}" r="${midR.toFixed(1)}" fill="none" stroke="${theme.teal}" stroke-width="${strokeW.toFixed(1)}"/>
-    <circle cx="${cx}" cy="${cy}" r="${midR.toFixed(1)}" fill="none" stroke="${strapColor}" stroke-width="${strokeW.toFixed(1)}" stroke-dasharray="${strapLen.toFixed(2)} ${gapLen.toFixed(2)}" transform="rotate(31.5 ${cx} ${cy})"/>
-    <circle cx="${cx}" cy="${cy}" r="${outerR.toFixed(1)}" fill="none" stroke="${theme.ink}" stroke-width="${Math.max(1.2, r * 0.022).toFixed(1)}" opacity="0.85"/>
-    <circle cx="${cx}" cy="${cy}" r="${innerR.toFixed(1)}" fill="${theme.surface}" stroke="${theme.ink}" stroke-width="${Math.max(1.2, r * 0.022).toFixed(1)}" opacity="0.95"/>
-    <path d="${starPath}" fill="${starFill}"/>
-    <circle cx="${cx}" cy="${cy}" r="${(r * 0.055).toFixed(1)}" fill="${theme.canvas}"/>
+    <circle cx="${cx}" cy="${cy}" r="${midR.toFixed(1)}" fill="none" stroke="${escapeXml(theme.teal)}" stroke-width="${strokeW.toFixed(1)}"/>
+    <circle cx="${cx}" cy="${cy}" r="${midR.toFixed(1)}" fill="none" stroke="${escapeXml(strapColor)}" stroke-width="${strokeW.toFixed(1)}" stroke-dasharray="${strapLen.toFixed(2)} ${gapLen.toFixed(2)}" transform="rotate(31.5 ${cx} ${cy})"/>
+    <circle cx="${cx}" cy="${cy}" r="${outerR.toFixed(1)}" fill="none" stroke="${escapeXml(theme.ink)}" stroke-width="${Math.max(1.2, r * 0.022).toFixed(1)}" opacity="0.85"/>
+    <circle cx="${cx}" cy="${cy}" r="${innerR.toFixed(1)}" fill="${escapeXml(theme.surface)}" stroke="${escapeXml(theme.ink)}" stroke-width="${Math.max(1.2, r * 0.022).toFixed(1)}" opacity="0.95"/>
+    <path d="${escapeXml(starPath)}" fill="${escapeXml(starFill)}"/>
+    <circle cx="${cx}" cy="${cy}" r="${(r * 0.055).toFixed(1)}" fill="${escapeXml(theme.canvas)}"/>
   </g>`;
 }
 
 function buildLogoSvg(theme, variant) {
-  const serif = "Didot, 'Bodoni 72', 'Playfair Display', Georgia, serif";
-  const sans = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+  const serif = escapeXml(FONT_SERIF);
+  const sans = escapeXml(FONT_SANS);
+  const ariaLabel = escapeXml(`UserChamp — ${variant.label} (${theme.name})`);
   const tagline = variant.id === 'default'
-    ? 'RESCUE RAY / RAE · SHIP &amp; RUN'
-    : `${variant.shortLabel} · SHIP &amp; RUN`;
+    ? 'RESCUE RAY / RAE · SHIP & RUN'
+    : `${variant.shortLabel} · SHIP & RUN`;
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="UserChamp — ${variant.label} (${theme.name})">
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="${ariaLabel}">
   <defs>
     <radialGradient id="uc-glow-a" cx="28%" cy="24%" r="60%">
-      <stop offset="0%" stop-color="${theme.amber}" stop-opacity="0.16"/>
-      <stop offset="100%" stop-color="${theme.amber}" stop-opacity="0"/>
+      <stop offset="0%" stop-color="${escapeXml(theme.amber)}" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="${escapeXml(theme.amber)}" stop-opacity="0"/>
     </radialGradient>
     <radialGradient id="uc-glow-t" cx="76%" cy="76%" r="58%">
-      <stop offset="0%" stop-color="${theme.teal}" stop-opacity="0.15"/>
-      <stop offset="100%" stop-color="${theme.teal}" stop-opacity="0"/>
+      <stop offset="0%" stop-color="${escapeXml(theme.teal)}" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="${escapeXml(theme.teal)}" stop-opacity="0"/>
     </radialGradient>
   </defs>
-  <rect x="16" y="16" width="480" height="480" rx="82" fill="${theme.canvas}" stroke="${theme.border}" stroke-width="4"/>
+  <rect x="16" y="16" width="480" height="480" rx="82" fill="${escapeXml(theme.canvas)}" stroke="${escapeXml(theme.border)}" stroke-width="4"/>
   <rect x="16" y="16" width="480" height="480" rx="82" fill="url(#uc-glow-a)"/>
   <rect x="16" y="16" width="480" height="480" rx="82" fill="url(#uc-glow-t)"/>
-  <text x="256" y="72" text-anchor="middle" font-family="${serif}" font-size="22" font-weight="600" letter-spacing="4" fill="${theme.muted}">CREW✦</text>
+  <text x="256" y="72" text-anchor="middle" font-family="${serif}" font-size="22" font-weight="600" letter-spacing="4" fill="${escapeXml(theme.muted)}">${escapeXml('CREW✦')}</text>
 ${lifebuoyEmblemSvg(theme, variant.id, 256, 224, 128)}
-  <text x="256" y="408" text-anchor="middle" font-family="${serif}" font-size="46" font-weight="700" letter-spacing="1.2" fill="${theme.ink}">UserChamp</text>
-  <line x1="156" y1="426" x2="356" y2="426" stroke="${theme.amber}" stroke-width="2" opacity="0.75"/>
-  <text x="256" y="454" text-anchor="middle" font-family="${sans}" font-size="15" font-weight="600" letter-spacing="2.6" fill="${theme.teal}">${tagline}</text>
+  <text x="256" y="408" text-anchor="middle" font-family="${serif}" font-size="46" font-weight="700" letter-spacing="1.2" fill="${escapeXml(theme.ink)}">${escapeXml('UserChamp')}</text>
+  <line x1="156" y1="426" x2="356" y2="426" stroke="${escapeXml(theme.amber)}" stroke-width="2" opacity="0.75"/>
+  <text x="256" y="454" text-anchor="middle" font-family="${sans}" font-size="15" font-weight="600" letter-spacing="2.6" fill="${escapeXml(theme.teal)}">${escapeXml(tagline)}</text>
 </svg>
 `;
 }
 
 function buildBadgeSvg(theme, variant) {
-  const serif = "Didot, 'Bodoni 72', 'Playfair Display', Georgia, serif";
-  const sans = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 44" width="520" height="44" role="img" aria-label="UserChamp ${variant.label} Badge (${theme.name})">
-  <rect x="1.5" y="1.5" width="517" height="41" rx="20.5" fill="${theme.canvas}" stroke="${theme.border}" stroke-width="2"/>
-  <path d="M 22 2.5 H 188 V 41.5 H 22 A 19.5 19.5 0 0 1 22 2.5 Z" fill="${theme.surface}"/>
-  <line x1="188" y1="7" x2="188" y2="37" stroke="${theme.border}" stroke-width="1.5"/>
+  const serif = escapeXml(FONT_SERIF);
+  const sans = escapeXml(FONT_SANS);
+  const ariaLabel = escapeXml(`UserChamp ${variant.label} Badge (${theme.name})`);
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 44" width="520" height="44" role="img" aria-label="${ariaLabel}">
+  <rect x="1.5" y="1.5" width="517" height="41" rx="20.5" fill="${escapeXml(theme.canvas)}" stroke="${escapeXml(theme.border)}" stroke-width="2"/>
+  <path d="M 22 2.5 H 188 V 41.5 H 22 A 19.5 19.5 0 0 1 22 2.5 Z" fill="${escapeXml(theme.surface)}"/>
+  <line x1="188" y1="7" x2="188" y2="37" stroke="${escapeXml(theme.border)}" stroke-width="1.5"/>
 ${lifebuoyEmblemSvg(theme, variant.id, 26, 22, 13.5)}
-  <text x="48" y="27" font-family="${serif}" font-size="16" font-weight="700" fill="${theme.ink}">Crew✦ UserChamp</text>
-  <circle cx="204" cy="22" r="3.5" fill="${variant.id === 'rae' ? theme.teal : theme.amber}"/>
-  <text x="216" y="26.5" font-family="${sans}" font-size="12.5" font-weight="600" letter-spacing="0.3" fill="${theme.muted}">${variant.subtitle}</text>
+  <text x="48" y="27" font-family="${serif}" font-size="16" font-weight="700" fill="${escapeXml(theme.ink)}">${escapeXml('Crew✦ UserChamp')}</text>
+  <circle cx="204" cy="22" r="3.5" fill="${escapeXml(variant.id === 'rae' ? theme.teal : theme.amber)}"/>
+  <text x="216" y="26.5" font-family="${sans}" font-size="12.5" font-weight="600" letter-spacing="0.3" fill="${escapeXml(theme.muted)}">${escapeXml(variant.subtitle)}</text>
 </svg>
 `;
 }
 
 function buildSealSvg(theme, variant) {
-  const serif = "Didot, 'Bodoni 72', 'Playfair Display', Georgia, serif";
-  const sans = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+  const serif = escapeXml(FONT_SERIF);
+  const sans = escapeXml(FONT_SANS);
+  const ariaLabel = escapeXml(`UserChamp ${variant.label} Seal (${theme.name})`);
+  const topArcText = `USERCHAMP · CREW✦ · ${variant.monogram}`;
   const bottomArcText =
     variant.id === 'default'
       ? 'EMPATHETIC · REPRO-VERIFIED · CLOSED-LOOP'
@@ -681,22 +718,22 @@ function buildSealSvg(theme, variant) {
     const ang = (i * Math.PI * 2) / 24;
     const dx = (160 + Math.cos(ang) * 140).toFixed(1);
     const dy = (160 + Math.sin(ang) * 140).toFixed(1);
-    dots.push(`  <circle cx="${dx}" cy="${dy}" r="2.2" fill="${i % 2 === 0 ? theme.amber : theme.teal}"/>`);
+    dots.push(`  <circle cx="${dx}" cy="${dy}" r="2.2" fill="${escapeXml(i % 2 === 0 ? theme.amber : theme.teal)}"/>`);
   }
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" width="320" height="320" role="img" aria-label="UserChamp ${variant.label} Seal (${theme.name})">
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" width="320" height="320" role="img" aria-label="${ariaLabel}">
   <defs>
     <path id="uc-seal-top" d="M 46,160 A 114,114 0 1,1 274,160"/>
     <path id="uc-seal-bot" d="M 274,160 A 114,114 0 1,1 46,160"/>
   </defs>
-  <circle cx="160" cy="160" r="152" fill="${theme.canvas}" stroke="${theme.amber}" stroke-width="4"/>
-  <circle cx="160" cy="160" r="132" fill="${theme.surface}" stroke="${theme.teal}" stroke-width="2"/>
+  <circle cx="160" cy="160" r="152" fill="${escapeXml(theme.canvas)}" stroke="${escapeXml(theme.amber)}" stroke-width="4"/>
+  <circle cx="160" cy="160" r="132" fill="${escapeXml(theme.surface)}" stroke="${escapeXml(theme.teal)}" stroke-width="2"/>
 ${dots.join('\n')}
-  <text font-family="${serif}" font-size="15" font-weight="700" letter-spacing="3" fill="${theme.ink}">
-    <textPath href="#uc-seal-top" startOffset="50%" text-anchor="middle">USERCHAMP · CREW✦ · ${variant.monogram}</textPath>
+  <text font-family="${serif}" font-size="15" font-weight="700" letter-spacing="3" fill="${escapeXml(theme.ink)}">
+    <textPath href="#uc-seal-top" startOffset="50%" text-anchor="middle">${escapeXml(topArcText)}</textPath>
   </text>
-  <text font-family="${sans}" font-size="9.5" font-weight="700" letter-spacing="1.4" fill="${theme.muted}">
-    <textPath href="#uc-seal-bot" startOffset="50%" text-anchor="middle">${bottomArcText}</textPath>
+  <text font-family="${sans}" font-size="9.5" font-weight="700" letter-spacing="1.4" fill="${escapeXml(theme.muted)}">
+    <textPath href="#uc-seal-bot" startOffset="50%" text-anchor="middle">${escapeXml(bottomArcText)}</textPath>
   </text>
 ${lifebuoyEmblemSvg(theme, variant.id, 160, 160, 82)}
 </svg>
@@ -820,6 +857,14 @@ function buildAllAssets() {
 module.exports = {
   THEMES,
   VARIANTS,
+  FONT_SERIF,
+  FONT_SANS,
+  FONT_MONO,
+  escapeXml,
+  sanitizeXmlComment,
+  buildLogoSvg,
+  buildBadgeSvg,
+  buildSealSvg,
   crc32,
   encodePng,
   encodeIco,

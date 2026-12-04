@@ -18,7 +18,9 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createHash } = require('crypto');
+const { createHash, randomBytes } = require('crypto');
+
+const DEFAULT_MAX_STATE_BYTES = 256 * 1024;
 
 const VALID_LEVELS = new Set(['lite', 'full', 'paranoid']);
 
@@ -97,21 +99,151 @@ function crewSessionStateDir(env = process.env) {
   return path.join(os.tmpdir(), `crew-sessions-${uid}`);
 }
 
-function atomicWriteJson(filePath, data) {
+function assertDirNotSymlinkIfExists(dirPath) {
+  let st = null;
   try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-    const suffix = `${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
-    const tmp = `${filePath}.${suffix}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
+    st = fs.lstatSync(dirPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    const err = new Error(`Refusing symlink or non-directory state dir: ${dirPath}`);
+    err.code = 'ELOOP';
+    throw err;
+  }
+  return st;
+}
+
+function readRegularFileBounded(filePath, maxBytes = DEFAULT_MAX_STATE_BYTES) {
+  if (!filePath || typeof filePath !== 'string') {
+    const err = new Error('Invalid file path');
+    err.code = 'EINVAL';
+    throw err;
+  }
+  const limit =
+    Number.isFinite(maxBytes) && maxBytes >= 0 ? Math.floor(maxBytes) : DEFAULT_MAX_STATE_BYTES;
+  const lst = fs.lstatSync(filePath);
+  if (lst.isSymbolicLink()) {
+    const err = new Error(`Refusing to read symlink: ${filePath}`);
+    err.code = 'ELOOP';
+    throw err;
+  }
+  if (!lst.isFile()) {
+    const err = new Error(`Refusing to read non-regular file: ${filePath}`);
+    err.code = 'EINVAL';
+    throw err;
+  }
+  if (lst.size > limit) {
+    const err = new Error(`File exceeds ${limit} bytes: ${filePath}`);
+    err.code = 'EFBIG';
+    throw err;
+  }
+
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, openFlags);
+    const fst = fs.fstatSync(fd);
+    if (!fst.isFile()) {
+      const err = new Error(`Refusing to read non-regular file: ${filePath}`);
+      err.code = 'EINVAL';
+      throw err;
+    }
+    if (fst.size > limit) {
+      const err = new Error(`File exceeds ${limit} bytes: ${filePath}`);
+      err.code = 'EFBIG';
+      throw err;
+    }
+    const chunks = [];
+    let total = 0;
+    const chunkSize = Math.min(64 * 1024, Math.max(1, limit + 1));
+    const buf = Buffer.allocUnsafe(chunkSize);
+    while (true) {
+      const toRead = Math.min(buf.length, limit + 1 - total);
+      const bytesRead = fs.readSync(fd, buf, 0, toRead, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > limit) {
+        const err = new Error(`File exceeds ${limit} bytes: ${filePath}`);
+        err.code = 'EFBIG';
+        throw err;
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total).toString('utf8');
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
+function atomicWriteFileSafe(filePath, content) {
+  if (!filePath || typeof filePath !== 'string') return false;
+  const dirPath = path.dirname(filePath);
+  let fd = null;
+  let tmp = null;
+  let createdTmp = false;
+  try {
+    assertDirNotSymlinkIfExists(dirPath);
+    let existingStat = null;
+    try {
+      existingStat = fs.lstatSync(filePath);
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') throw err;
+    }
+    if (existingStat && existingStat.isSymbolicLink()) {
+      const err = new Error(`Refusing atomic write to symlink target: ${filePath}`);
+      err.code = 'ELOOP';
+      throw err;
+    }
+
+    fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+    assertDirNotSymlinkIfExists(dirPath);
+
+    const suffix = `${process.pid}.${randomBytes(6).toString('hex')}`;
+    tmp = `${filePath}.${suffix}.tmp`;
+    const openFlags =
+      fs.constants.O_WRONLY |
+      fs.constants.O_CREAT |
+      fs.constants.O_EXCL |
+      (fs.constants.O_NOFOLLOW || 0);
+    fd = fs.openSync(tmp, openFlags, 0o600);
+    createdTmp = true;
+    const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+    let written = 0;
+    while (written < buf.length) {
+      written += fs.writeSync(fd, buf, written, buf.length - written);
+    }
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
     fs.renameSync(tmp, filePath);
-  } catch { /* best-effort */ }
+    return true;
+  } catch {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+      fd = null;
+    }
+    if (createdTmp && tmp) {
+      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    }
+    return false;
+  }
+}
+
+function atomicWriteJson(filePath, data) {
+  return atomicWriteFileSafe(filePath, JSON.stringify(data));
 }
 
 function readJsonSafe(filePath) {
   try {
-    if (!filePath || !fs.existsSync(filePath)) return null;
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : null;
+    if (!filePath || typeof filePath !== 'string') return null;
+    assertDirNotSymlinkIfExists(path.dirname(filePath));
+    const raw = readRegularFileBounded(filePath, DEFAULT_MAX_STATE_BYTES);
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -481,22 +613,29 @@ function hydrationMarker(stateDirPath, personaId, sessionId) {
 
 function isHydrated(personaId, sessionId, stateDirPath) {
   if (!stateDirPath) return false;
-  try { return fs.existsSync(hydrationMarker(stateDirPath, personaId, sessionId)); } catch { return false; }
+  try {
+    const dirStat = fs.lstatSync(stateDirPath);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return false;
+    const markerStat = fs.lstatSync(hydrationMarker(stateDirPath, personaId, sessionId));
+    return !markerStat.isSymbolicLink() && markerStat.isFile();
+  } catch {
+    return false;
+  }
 }
 
 function markHydrated(personaId, sessionId, stateDirPath) {
-  if (!stateDirPath) return;
-  try {
-    fs.mkdirSync(stateDirPath, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(hydrationMarker(stateDirPath, personaId, sessionId), '1', { mode: 0o600 });
-  } catch { /* best-effort */ }
+  if (!stateDirPath) return false;
+  return atomicWriteFileSafe(hydrationMarker(stateDirPath, personaId, sessionId), '1');
 }
 
 function clearHydrated(personaId, sessionId, stateDirPath) {
   if (!stateDirPath) return;
   try {
+    const dirStat = fs.lstatSync(stateDirPath);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
     const p = hydrationMarker(stateDirPath, personaId, sessionId);
-    if (fs.existsSync(p)) fs.unlinkSync(p);
+    const st = fs.lstatSync(p);
+    if (!st.isSymbolicLink() && st.isFile()) fs.unlinkSync(p);
   } catch { /* best-effort */ }
 }
 
@@ -507,6 +646,9 @@ module.exports = {
   normalizeLevelValue,
   isTruthyEnv,
   crewSessionStateDir,
+  readRegularFileBounded,
+  atomicWriteJson,
+  readJsonSafe,
   readCrewSessionState,
   writeCrewSessionState,
   readPersonaSessionState,

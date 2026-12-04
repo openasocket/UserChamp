@@ -9,5 +9,5 @@ coverage/
 .worktrees/
 worktrees/
 .tmp/
-.maestro/state/
-.maestro/tmp/
+.maestro/
+.crew/flashmob/

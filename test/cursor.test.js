@@ -174,3 +174,75 @@ test('Cursor sync installs plugin/skills/agents/rules, preserves sibling hooks i
   fs.rmSync(tmpHome, { recursive: true, force: true });
   fs.rmSync(tmpCwd, { recursive: true, force: true });
 });
+
+test('Cursor sync fails closed on corrupt hooks.json, rejects unsafe adapterPath chars, and blocks nested destination symlinks', () => {
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+
+  // 1. Corrupt hooks.json fails closed without overwriting user file
+  const corruptHome = makeTmpDir('cursor-corrupt-');
+  try {
+    const cursorDir = path.join(corruptHome, '.cursor');
+    fs.mkdirSync(cursorDir, { recursive: true });
+    const hooksPath = path.join(cursorDir, 'hooks.json');
+    const corruptContent = '{not-valid-json';
+    fs.writeFileSync(hooksPath, corruptContent, 'utf8');
+
+    const env = { ...process.env, HOME: corruptHome, USERPROFILE: corruptHome, PATH: '' };
+    delete env.CURSOR_CONFIG_DIR;
+
+    assert.throws(
+      () => syncCursorHarness({ rootDir: ROOT, pluginId: 'userchamp', version: pkgVersion, env, home: corruptHome, dryRun: false }),
+      /Invalid cursor hooks\.json/i
+    );
+    assert.strictEqual(fs.readFileSync(hooksPath, 'utf8'), corruptContent, 'corrupt hooks.json must not be overwritten');
+
+    // Non-object JSON (array) also fails closed without overwriting
+    fs.writeFileSync(hooksPath, '[]\n', 'utf8');
+    assert.throws(
+      () => syncCursorHarness({ rootDir: ROOT, pluginId: 'userchamp', version: pkgVersion, env, home: corruptHome, dryRun: false }),
+      /Invalid cursor hooks\.json/i
+    );
+    assert.strictEqual(fs.readFileSync(hooksPath, 'utf8'), '[]\n');
+  } finally {
+    fs.rmSync(corruptHome, { recursive: true, force: true });
+  }
+
+  // 2. Unsafe adapterPath characters rejected in mergeCursorHooksJson
+  const unsafeDirs = [
+    '/tmp/evil"quote',
+    '/tmp/evil$var',
+    '/tmp/evil`cmd`',
+    '/tmp/evil%PATH%',
+    '/tmp/evil\nline',
+    '/tmp/evil\rline',
+    '/tmp/evil\0nul',
+  ];
+  for (const badDir of unsafeDirs) {
+    assert.throws(
+      () => mergeCursorHooksJson({}, 'userchamp', badDir),
+      /Unsafe Cursor adapter path rejected/
+    );
+  }
+
+  // 3. Nested destination symlink inside ~/.cursor/skills/userchamp is blocked
+  const symHome = makeTmpDir('cursor-sym-');
+  try {
+    const decoyFile = path.join(symHome, 'decoy.md');
+    fs.writeFileSync(decoyFile, 'DO_NOT_OVERWRITE', 'utf8');
+    const cursorDir = path.join(symHome, '.cursor');
+    const nestedSkillDir = path.join(cursorDir, 'skills', 'userchamp');
+    fs.mkdirSync(nestedSkillDir, { recursive: true });
+    fs.symlinkSync(decoyFile, path.join(nestedSkillDir, 'SKILL.md'));
+
+    const env = { ...process.env, HOME: symHome, USERPROFILE: symHome, PATH: '' };
+    delete env.CURSOR_CONFIG_DIR;
+
+    assert.throws(
+      () => syncCursorHarness({ rootDir: ROOT, pluginId: 'userchamp', version: pkgVersion, env, home: symHome, dryRun: false }),
+      /Anti-hijack violation:.*symlink/i
+    );
+    assert.strictEqual(fs.readFileSync(decoyFile, 'utf8'), 'DO_NOT_OVERWRITE');
+  } finally {
+    fs.rmSync(symHome, { recursive: true, force: true });
+  }
+});

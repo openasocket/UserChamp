@@ -173,6 +173,76 @@ const DESCRIPTOR_SENSITIVE_RE = new RegExp(
   'i'
 );
 
+const DEFAULT_MAX_SETTINGS_BYTES = 2 * 1024 * 1024;
+
+function readRegularFileBounded(filePath, maxBytes = DEFAULT_MAX_SETTINGS_BYTES) {
+  if (!filePath || typeof filePath !== 'string') {
+    const err = new Error('Invalid file path');
+    err.code = 'EINVAL';
+    throw err;
+  }
+  const limit =
+    Number.isFinite(maxBytes) && maxBytes >= 0 ? Math.floor(maxBytes) : DEFAULT_MAX_SETTINGS_BYTES;
+  const lst = fs.lstatSync(filePath);
+  if (lst.isSymbolicLink()) {
+    const err = new Error(`Refusing to read symlink: ${filePath}`);
+    err.code = 'ELOOP';
+    throw err;
+  }
+  if (!lst.isFile()) {
+    const err = new Error(`Refusing to read non-regular file: ${filePath}`);
+    err.code = 'EINVAL';
+    throw err;
+  }
+  if (lst.size > limit) {
+    const err = new Error(`File exceeds ${limit} bytes: ${filePath}`);
+    err.code = 'EFBIG';
+    throw err;
+  }
+
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, openFlags);
+    const fst = fs.fstatSync(fd);
+    if (!fst.isFile()) {
+      const err = new Error(`Refusing to read non-regular file: ${filePath}`);
+      err.code = 'EINVAL';
+      throw err;
+    }
+    if (fst.size > limit) {
+      const err = new Error(`File exceeds ${limit} bytes: ${filePath}`);
+      err.code = 'EFBIG';
+      throw err;
+    }
+    const chunks = [];
+    let total = 0;
+    const chunkSize = Math.min(64 * 1024, Math.max(1, limit + 1));
+    const buf = Buffer.allocUnsafe(chunkSize);
+    while (true) {
+      const toRead = Math.min(buf.length, limit + 1 - total);
+      const bytesRead = fs.readSync(fd, buf, 0, toRead, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > limit) {
+        const err = new Error(`File exceeds ${limit} bytes: ${filePath}`);
+        err.code = 'EFBIG';
+        throw err;
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total).toString('utf8');
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error
+      }
+    }
+  }
+}
+
 function getHomeDir(env = process.env) {
   return (env && (env.HOME || env.USERPROFILE)) || os.homedir();
 }
@@ -327,14 +397,20 @@ function validatePersonaDescriptorFile(filePath, options = {}) {
 
   let raw;
   try {
-    raw = fs.readFileSync(filePath, 'utf8');
-  } catch {
+    raw = readRegularFileBounded(filePath, MAX_DESCRIPTOR_BYTES);
+  } catch (err) {
+    const msg =
+      err && err.code === 'ELOOP'
+        ? 'Anti-hijack violation: descriptor file is a symlink.'
+        : err && err.code === 'EFBIG'
+          ? `Anti-hijack violation: descriptor exceeds ${MAX_DESCRIPTOR_BYTES} bytes.`
+          : 'Failed to read descriptor file.';
     return {
       valid: false,
       descriptor: null,
       effectivePriority: null,
       priorityClamped: false,
-      errors: ['Failed to read descriptor file.'],
+      errors: [msg],
     };
   }
 
@@ -758,15 +834,21 @@ function detectCrewEnsemble(selfId = 'userchamp', cwd = process.cwd(), env = pro
   let claudeEnabled = null;
   if (shouldScan('claude')) {
     const claudeSettingsPath = path.join(claudeRoot, 'settings.json');
-    if (fs.existsSync(claudeSettingsPath)) {
-      try {
-        const settings = JSON.parse(fs.readFileSync(claudeSettingsPath, 'utf8'));
-        if (settings && settings.enabledPlugins && typeof settings.enabledPlugins === 'object') {
-          claudeEnabled = settings.enabledPlugins;
-        }
-      } catch {
-        // Ignore malformed settings.json
+    try {
+      const rawSettings = readRegularFileBounded(claudeSettingsPath, DEFAULT_MAX_SETTINGS_BYTES);
+      const settings = JSON.parse(rawSettings);
+      if (
+        settings &&
+        typeof settings === 'object' &&
+        !Array.isArray(settings) &&
+        settings.enabledPlugins &&
+        typeof settings.enabledPlugins === 'object' &&
+        !Array.isArray(settings.enabledPlugins)
+      ) {
+        claudeEnabled = settings.enabledPlugins;
       }
+    } catch {
+      // Ignore missing, symlinked, oversized, or malformed settings.json
     }
   }
 

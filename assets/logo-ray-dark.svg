@@ -12,7 +12,7 @@
   <rect x="16" y="16" width="480" height="480" rx="82" fill="#141210" stroke="#3C352F" stroke-width="4"/>
   <rect x="16" y="16" width="480" height="480" rx="82" fill="url(#uc-glow-a)"/>
   <rect x="16" y="16" width="480" height="480" rx="82" fill="url(#uc-glow-t)"/>
-  <text x="256" y="72" text-anchor="middle" font-family="Didot, 'Bodoni 72', 'Playfair Display', Georgia, serif" font-size="22" font-weight="600" letter-spacing="4" fill="#A8A29E">CREW✦</text>
+  <text x="256" y="72" text-anchor="middle" font-family="Didot, &apos;Bodoni 72&apos;, &apos;Playfair Display&apos;, Georgia, serif" font-size="22" font-weight="600" letter-spacing="4" fill="#A8A29E">CREW✦</text>
   <g>
     <circle cx="256" cy="224" r="125.4" fill="none" stroke="#3C352F" stroke-width="3.8"/>
     <line x1="367.4" y1="224.0" x2="393.0" y2="224.0" stroke="#FBBF24" stroke-width="7.0" stroke-linecap="round"/>
@@ -30,7 +30,7 @@
     <path d="M 256 180.5 Q 263.7 216.3 299.5 224 Q 263.7 231.7 256 267.5 Q 248.3 231.7 212.5 224 Q 248.3 216.3 256 180.5 Z" fill="#F59E0B"/>
     <circle cx="256" cy="224" r="7.0" fill="#141210"/>
   </g>
-  <text x="256" y="408" text-anchor="middle" font-family="Didot, 'Bodoni 72', 'Playfair Display', Georgia, serif" font-size="46" font-weight="700" letter-spacing="1.2" fill="#FAF5EE">UserChamp</text>
+  <text x="256" y="408" text-anchor="middle" font-family="Didot, &apos;Bodoni 72&apos;, &apos;Playfair Display&apos;, Georgia, serif" font-size="46" font-weight="700" letter-spacing="1.2" fill="#FAF5EE">UserChamp</text>
   <line x1="156" y1="426" x2="356" y2="426" stroke="#F59E0B" stroke-width="2" opacity="0.75"/>
-  <text x="256" y="454" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="15" font-weight="600" letter-spacing="2.6" fill="#2DD4BF">RESCUE RAY · SHIP &amp; RUN</text>
+  <text x="256" y="454" text-anchor="middle" font-family="&apos;Inter&apos;, -apple-system, BlinkMacSystemFont, &apos;Segoe UI&apos;, Roboto, &apos;Helvetica Neue&apos;, Arial, sans-serif" font-size="15" font-weight="600" letter-spacing="2.6" fill="#2DD4BF">RESCUE RAY · SHIP &amp; RUN</text>
 </svg>
