@@ -107,7 +107,7 @@ function listTrackedFiles() {
 test('Standalone instructions enforce validate-environment-first lazy-load contract for SlopTimize and Graph Navigation', () => {
   const agents = readText('AGENTS.md');
   const skillRaw = readText('skills/userchamp/SKILL.md');
-  const skillBody = skillRaw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n+/, '');
+  const skillBody = skillRaw.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)+/, '');
   assert.equal(skillBody, agents, 'skills/userchamp/SKILL.md body must match AGENTS.md byte-for-byte');
 
   // Extract "## Tooling: SlopTimize & Graph Navigation (On-Demand)" section and confirm <= 5 lines

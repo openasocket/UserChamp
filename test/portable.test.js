@@ -208,8 +208,8 @@ test('Every file listed in SPEC.md exists on disk and all vendored Ray/Rae light
 test('AGENTS.md and skills/userchamp/SKILL.md body are byte-for-byte identical, <= 110 lines, carry required verbatim clauses, and contain zero forbidden terms', () => {
   const agents = readText('AGENTS.md');
   const skillRaw = readText('skills/userchamp/SKILL.md');
-  assert.match(skillRaw, /^---\r?\n[\s\S]*?\r?\n---\r?\n+/, 'skills/userchamp/SKILL.md must begin with YAML frontmatter');
-  const skillBody = skillRaw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n+/, '');
+  assert.match(skillRaw, /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)+/, 'skills/userchamp/SKILL.md must begin with YAML frontmatter');
+  const skillBody = skillRaw.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)+/, '');
 
   assert.equal(skillBody, agents, 'skills/userchamp/SKILL.md body after YAML frontmatter must be byte-for-byte identical to AGENTS.md');
 
