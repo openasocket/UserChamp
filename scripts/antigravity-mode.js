@@ -6,14 +6,21 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const {
+  assertNoSymlinksInAncestors,
+  assertNotSymlinkIfExists,
+  assertNoSymlinksInTree,
+  readRegularFileBounded,
+  parseJsonPlainObject,
+  writeFileAtomicSafe,
+  copyDirTreeSafe,
+} = require('../lib/fs-safe');
 
 const SKILLS_ALIASES = new Set(['skills', 'skill', '1x', 'off', 'disabled', 'false', '0']);
 const AGENTS_ALIASES = new Set(['agents', 'agent', 'custom', '4x', 'on', 'enabled', 'true', '1']);
 
 const RULE_START = '<!-- crew-antigravity-1x:start -->';
 const RULE_END = '<!-- crew-antigravity-1x:end -->';
-
-let atomicNonce = 0;
 
 function normalizeAntigravityMode(raw, flagName = '--antigravity-mode', opts = {}) {
   const requireValue = Boolean(opts && opts.requireValue);
@@ -55,21 +62,61 @@ function resolveAntigravityMode(options = {}, env = process.env) {
   return 'skills';
 }
 
-function lstatIfExists(targetPath, label) {
-  let st;
-  try {
-    st = fs.lstatSync(targetPath);
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return null;
-    throw err;
+function syncAntigravityManifestAgentsField(pluginDir, resolvedMode) {
+  const agentsDir = path.join(pluginDir, 'agents');
+  const agentsDirStat = assertNotSymlinkIfExists(agentsDir, 'Antigravity agents');
+  const hasAgentsDir = Boolean(agentsDirStat && agentsDirStat.isDirectory());
+
+  const manifestRelPaths = [
+    'plugin.json',
+    path.join('.cursor-plugin', 'plugin.json'),
+  ];
+
+  let changed = false;
+  for (const relPath of manifestRelPaths) {
+    const manifestPath = path.join(pluginDir, relPath);
+    const parentDir = path.dirname(manifestPath);
+    if (parentDir !== pluginDir) {
+      assertNotSymlinkIfExists(parentDir, `Antigravity manifest directory (${relPath})`);
+    }
+    const manifestStat = assertNotSymlinkIfExists(manifestPath, `Antigravity ${relPath}`);
+    if (!manifestStat) continue;
+    if (!manifestStat.isFile()) {
+      throw new Error(`Invalid Antigravity manifest path: expected regular file at ${manifestPath}`);
+    }
+
+    const raw = readRegularFileBounded(manifestPath, {
+      baseDir: pluginDir,
+      label: `Antigravity ${relPath}`,
+    });
+    const manifest = parseJsonPlainObject(raw, `Antigravity ${relPath}`);
+
+    if (resolvedMode === 'skills') {
+      if (Object.prototype.hasOwnProperty.call(manifest, 'agents')) {
+        delete manifest.agents;
+        writeFileAtomicSafe(manifestPath, JSON.stringify(manifest, null, 2) + '\n', {
+          mode: 0o644,
+          baseDir: pluginDir,
+          label: `Antigravity ${relPath}`,
+        });
+        changed = true;
+      }
+    } else if (resolvedMode === 'agents' && hasAgentsDir) {
+      if (manifest.agents !== './agents') {
+        manifest.agents = './agents';
+        writeFileAtomicSafe(manifestPath, JSON.stringify(manifest, null, 2) + '\n', {
+          mode: 0o644,
+          baseDir: pluginDir,
+          label: `Antigravity ${relPath}`,
+        });
+        changed = true;
+      }
+    }
   }
-  if (st.isSymbolicLink()) {
-    throw new Error(`Anti-hijack violation: ${label} must not be a symlink (${targetPath})`);
-  }
-  return st;
+  return changed;
 }
 
-function applyAntigravityPluginMode(pluginDir, mode = 'skills') {
+function applyAntigravityPluginMode(pluginDir, mode = 'skills', opts = {}) {
   if (typeof pluginDir !== 'string' || !pluginDir.trim()) {
     throw new Error('Invalid Antigravity pluginDir: expected non-empty path');
   }
@@ -77,9 +124,10 @@ function applyAntigravityPluginMode(pluginDir, mode = 'skills') {
   const agentsDir = path.join(pluginDir, 'agents');
   const disabledDir = path.join(pluginDir, 'agents.disabled');
 
-  const pluginStat = lstatIfExists(pluginDir, 'Antigravity pluginDir');
-  const agentsStat = lstatIfExists(agentsDir, 'Antigravity agents');
-  const disabledStat = lstatIfExists(disabledDir, 'Antigravity agents.disabled');
+  const pluginStat = assertNotSymlinkIfExists(pluginDir, 'Antigravity pluginDir');
+  assertNoSymlinksInAncestors(pluginDir, opts && opts.baseDir);
+  const agentsStat = assertNotSymlinkIfExists(agentsDir, 'Antigravity agents');
+  const disabledStat = assertNotSymlinkIfExists(disabledDir, 'Antigravity agents.disabled');
 
   if (!pluginStat) {
     return { mode: resolvedMode, changed: false, pluginDir, agentsDir, disabledDir };
@@ -88,6 +136,10 @@ function applyAntigravityPluginMode(pluginDir, mode = 'skills') {
     throw new Error(`Invalid Antigravity pluginDir: expected directory at ${pluginDir}`);
   }
 
+  // Fail closed on any nested symlink anywhere inside pluginDir (including agents/ or agents.disabled/)
+  assertNoSymlinksInTree(pluginDir, 'Antigravity pluginDir');
+
+  let dirChanged = false;
   if (resolvedMode === 'skills') {
     if (agentsStat) {
       if (!agentsStat.isDirectory()) {
@@ -96,26 +148,41 @@ function applyAntigravityPluginMode(pluginDir, mode = 'skills') {
       if (disabledStat && !disabledStat.isDirectory()) {
         throw new Error(`Invalid Antigravity agents.disabled path: expected directory at ${disabledDir}`);
       }
-      fs.cpSync(agentsDir, disabledDir, { recursive: true, force: true, dereference: false });
+      copyDirTreeSafe(agentsDir, disabledDir, {
+        baseDir: pluginDir,
+        label: 'Antigravity agents.disabled',
+      });
+      assertNotSymlinkIfExists(agentsDir, 'Antigravity agents');
       fs.rmSync(agentsDir, { recursive: true, force: true });
-      return { mode: resolvedMode, changed: true, pluginDir, agentsDir, disabledDir };
+      dirChanged = true;
     }
-    return { mode: resolvedMode, changed: false, pluginDir, agentsDir, disabledDir };
+  } else {
+    // resolvedMode === 'agents'
+    if (disabledStat) {
+      if (!disabledStat.isDirectory()) {
+        throw new Error(`Invalid Antigravity agents.disabled path: expected directory at ${disabledDir}`);
+      }
+      if (agentsStat && !agentsStat.isDirectory()) {
+        throw new Error(`Invalid Antigravity agents path: expected directory at ${agentsDir}`);
+      }
+      copyDirTreeSafe(disabledDir, agentsDir, {
+        baseDir: pluginDir,
+        label: 'Antigravity agents',
+      });
+      assertNotSymlinkIfExists(disabledDir, 'Antigravity agents.disabled');
+      fs.rmSync(disabledDir, { recursive: true, force: true });
+      dirChanged = true;
+    }
   }
 
-  // resolvedMode === 'agents'
-  if (disabledStat) {
-    if (!disabledStat.isDirectory()) {
-      throw new Error(`Invalid Antigravity agents.disabled path: expected directory at ${disabledDir}`);
-    }
-    if (agentsStat && !agentsStat.isDirectory()) {
-      throw new Error(`Invalid Antigravity agents path: expected directory at ${agentsDir}`);
-    }
-    fs.cpSync(disabledDir, agentsDir, { recursive: true, force: true, dereference: false });
-    fs.rmSync(disabledDir, { recursive: true, force: true });
-    return { mode: resolvedMode, changed: true, pluginDir, agentsDir, disabledDir };
-  }
-  return { mode: resolvedMode, changed: false, pluginDir, agentsDir, disabledDir };
+  const manifestChanged = syncAntigravityManifestAgentsField(pluginDir, resolvedMode);
+  return {
+    mode: resolvedMode,
+    changed: dirChanged || manifestChanged,
+    pluginDir,
+    agentsDir,
+    disabledDir,
+  };
 }
 
 function buildAntigravity1xRuleBlock() {
@@ -164,21 +231,11 @@ function removeFencedBlock(existingContent) {
   return { content: next, found: true };
 }
 
-function writeFileAtomicSameDir(filePath, content) {
-  const dir = path.dirname(filePath);
-  const base = path.basename(filePath);
-  const tmpPath = path.join(dir, `.${base}.${process.pid}.${Date.now()}-${++atomicNonce}.tmp`);
-  try {
-    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o644 });
-    fs.renameSync(tmpPath, filePath);
-  } catch (err) {
-    try {
-      fs.rmSync(tmpPath, { force: true });
-    } catch {
-      // Ignore cleanup error
-    }
-    throw err;
-  }
+function writeFileAtomicSameDir(filePath, content, options = {}) {
+  writeFileAtomicSafe(filePath, content, {
+    mode: 0o644,
+    ...options,
+  });
 }
 
 function syncAntigravityGlobalRule(home, mode = 'skills') {
@@ -189,25 +246,26 @@ function syncAntigravityGlobalRule(home, mode = 'skills') {
   const geminiDir = path.join(home, '.gemini');
   const geminiMdPath = path.join(geminiDir, 'GEMINI.md');
 
-  const geminiDirStat = lstatIfExists(geminiDir, '.gemini directory');
+  const geminiDirStat = assertNotSymlinkIfExists(geminiDir, '.gemini directory');
   if (geminiDirStat && !geminiDirStat.isDirectory()) {
     throw new Error(`Invalid .gemini path: expected directory at ${geminiDir}`);
   }
-  const geminiMdStat = lstatIfExists(geminiMdPath, 'GEMINI.md');
+  const geminiMdStat = assertNotSymlinkIfExists(geminiMdPath, 'GEMINI.md');
   if (geminiMdStat && !geminiMdStat.isFile()) {
     throw new Error(`Invalid GEMINI.md path: expected regular file at ${geminiMdPath}`);
   }
+  assertNoSymlinksInAncestors(geminiMdPath, home);
 
   if (resolvedMode === 'agents') {
     if (!geminiMdStat) {
       return { mode: resolvedMode, changed: false, filePath: geminiMdPath };
     }
-    const prev = fs.readFileSync(geminiMdPath, 'utf8');
+    const prev = readRegularFileBounded(geminiMdPath, { baseDir: home, label: 'GEMINI.md' });
     const { content: next, found } = removeFencedBlock(prev);
     if (!found || next === prev) {
       return { mode: resolvedMode, changed: false, filePath: geminiMdPath };
     }
-    writeFileAtomicSameDir(geminiMdPath, next);
+    writeFileAtomicSameDir(geminiMdPath, next, { baseDir: home, label: 'GEMINI.md' });
     return { mode: resolvedMode, changed: true, filePath: geminiMdPath };
   }
 
@@ -215,12 +273,14 @@ function syncAntigravityGlobalRule(home, mode = 'skills') {
   if (!geminiDirStat) {
     fs.mkdirSync(geminiDir, { recursive: true });
   }
-  const prev = geminiMdStat ? fs.readFileSync(geminiMdPath, 'utf8') : '';
+  const prev = geminiMdStat
+    ? readRegularFileBounded(geminiMdPath, { baseDir: home, label: 'GEMINI.md' })
+    : '';
   const next = upsertFencedBlock(prev, buildAntigravity1xRuleBlock());
   if (geminiMdStat && next === prev) {
     return { mode: resolvedMode, changed: false, filePath: geminiMdPath };
   }
-  writeFileAtomicSameDir(geminiMdPath, next);
+  writeFileAtomicSameDir(geminiMdPath, next, { baseDir: home, label: 'GEMINI.md' });
   return { mode: resolvedMode, changed: true, filePath: geminiMdPath };
 }
 

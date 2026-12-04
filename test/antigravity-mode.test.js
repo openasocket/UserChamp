@@ -164,6 +164,14 @@ test('syncAllHarnesses round-trips Antigravity skills -> agents in isolated HOME
   assert.equal(fs.existsSync(path.join(agyPluginDir, 'agents.disabled', 'userchamp-triage.md')), true);
   assert.equal(fs.existsSync(path.join(agyPluginDir, 'skills', 'userchamp', 'SKILL.md')), true);
 
+  // Dangling "agents" manifest entries must be stripped in skills mode
+  const agyRootManifestSkills = JSON.parse(fs.readFileSync(path.join(agyPluginDir, 'plugin.json'), 'utf8'));
+  const agyCursorManifestSkills = JSON.parse(
+    fs.readFileSync(path.join(agyPluginDir, '.cursor-plugin', 'plugin.json'), 'utf8')
+  );
+  assert.equal(Object.prototype.hasOwnProperty.call(agyRootManifestSkills, 'agents'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(agyCursorManifestSkills, 'agents'), false);
+
   // Sibling harness (Cursor) keeps its agents/ intact
   assert.equal(fs.existsSync(path.join(cursorDir, 'agents', 'userchamp.md')), true);
   // Source repo agents/ remains untouched
@@ -178,7 +186,7 @@ test('syncAllHarnesses round-trips Antigravity skills -> agents in isolated HOME
   assert.match(mdAfterSkills, /agents\.disabled/);
   assert.match(mdAfterSkills, /--antigravity-mode=agents/);
 
-  // 2. Switch back to 'agents' (4x) via env override -> cleanly restores agents/ and strips fenced block
+  // 2. Switch back to 'agents' (4x) via env override -> cleanly restores agents/, manifests, and strips fenced block
   const agentsReport = installer.syncAllHarnesses({
     env: { ...env, CREW_ANTIGRAVITY_MODE: 'agents' },
     dryRun: false,
@@ -187,6 +195,34 @@ test('syncAllHarnesses round-trips Antigravity skills -> agents in isolated HOME
   assert.equal(fs.existsSync(path.join(agyPluginDir, 'agents', 'userchamp.md')), true);
   assert.equal(fs.existsSync(path.join(agyPluginDir, 'agents', 'userchamp-triage.md')), true);
   assert.equal(fs.existsSync(path.join(agyPluginDir, 'agents.disabled')), false);
+
+  const agyRootManifestAgents = JSON.parse(fs.readFileSync(path.join(agyPluginDir, 'plugin.json'), 'utf8'));
+  const agyCursorManifestAgents = JSON.parse(
+    fs.readFileSync(path.join(agyPluginDir, '.cursor-plugin', 'plugin.json'), 'utf8')
+  );
+  assert.equal(agyRootManifestAgents.agents, './agents');
+  assert.equal(agyCursorManifestAgents.agents, './agents');
+
+  // Standalone applyAntigravityPluginMode toggle (without re-copying) also strips and restores manifest "agents"
+  const standaloneSkills = agyMode.applyAntigravityPluginMode(agyPluginDir, 'skills');
+  assert.equal(standaloneSkills.changed, true);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(
+      JSON.parse(fs.readFileSync(path.join(agyPluginDir, 'plugin.json'), 'utf8')),
+      'agents'
+    ),
+    false
+  );
+  const standaloneAgents = agyMode.applyAntigravityPluginMode(agyPluginDir, 'agents');
+  assert.equal(standaloneAgents.changed, true);
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(agyPluginDir, 'plugin.json'), 'utf8')).agents,
+    './agents'
+  );
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(agyPluginDir, '.cursor-plugin', 'plugin.json'), 'utf8')).agents,
+    './agents'
+  );
 
   const mdAfterAgents = fs.readFileSync(geminiMdPath, 'utf8');
   assert.equal(mdAfterAgents, originalUserRule);
@@ -249,4 +285,16 @@ test('applyAntigravityPluginMode and syncAntigravityGlobalRule fail closed on sy
     () => agyMode.syncAntigravityGlobalRule(homeDir, 'skills'),
     /Anti-hijack violation: GEMINI\.md must not be a symlink/
   );
+
+  // Nested symlink inside agents.disabled/ (destination symlink escape) must be blocked
+  const pluginWithNestedSym = path.join(tmpRoot, 'plugin-nested-sym');
+  fs.mkdirSync(path.join(pluginWithNestedSym, 'agents'), { recursive: true });
+  fs.mkdirSync(path.join(pluginWithNestedSym, 'agents.disabled'), { recursive: true });
+  fs.writeFileSync(path.join(pluginWithNestedSym, 'agents', 'userchamp.md'), '# real\n', 'utf8');
+  fs.symlinkSync(decoyFile, path.join(pluginWithNestedSym, 'agents.disabled', 'userchamp.md'));
+  assert.throws(
+    () => agyMode.applyAntigravityPluginMode(pluginWithNestedSym, 'skills'),
+    /Anti-hijack violation:.*symlink/i
+  );
+  assert.equal(fs.readFileSync(decoyFile, 'utf8'), '# decoy\n', 'decoy file must remain untouched');
 });

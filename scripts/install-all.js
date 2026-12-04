@@ -12,7 +12,7 @@ const {
 // Cross-platform (Windows, macOS, Linux) hermetic auto-discovery installer & updater
 // for UserChamp (Rescue Ray / Rae).
 // Zero external dependencies, Node >=18.
-// Discovers and syncs all 8 compatible AI agent harnesses:
+// Discovers and syncs all 9 compatible AI agent harnesses:
 //   1. Claude Code
 //   2. OpenAI Codex
 //   3. Grok CLI
@@ -21,13 +21,25 @@ const {
 //   6. GitHub Copilot CLI
 //   7. Pi / Oh My Pi
 //   8. OpenCode / Kilo Code
+//   9. Cursor
 // Enforces RT-GATE-10 (shell: false always, safe npm .cmd shim resolution, scrubbed child env),
-// strict ^[a-z0-9-]+$ Grok TOML merging, and superseded cache-version / duplicate pruning.
+// strict ^[a-z0-9-]+$ Grok TOML merging, fail-closed fs-safe I/O, and superseded cache-version / duplicate pruning.
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const {
+  isPlainObject,
+  assertNoSymlinksInAncestors,
+  assertNotSymlinkIfExists,
+  assertNoSymlinksInTree,
+  readRegularFileBounded,
+  parseJsonPlainObject,
+  writeFileAtomicSafe,
+  copyFileSafe,
+} = require('../lib/fs-safe');
 const {
   getCrewConfigDir,
   validatePersonaDescriptorFile,
@@ -46,12 +58,38 @@ const REPO_URL = 'https://github.com/openasocket/UserChamp';
 const REPO_GIT_URL = 'https://github.com/openasocket/UserChamp.git';
 const PRESENCE_MAX_LINE_BYTES = 4096;
 
-let atomicRegistryNonce = 0;
+const CANONICAL_HARNESSES = Object.freeze([
+  'claude',
+  'codex',
+  'copilot',
+  'grok',
+  'antigravity',
+  'gemini',
+  'pi',
+  'opencode',
+  'cursor',
+]);
+
+const ALLOWED_HARNESSES = CANONICAL_HARNESSES;
+const ALLOWED_HARNESS_SET = new Set(ALLOWED_HARNESSES);
+
+const HARNESS_DISPLAY_LABELS = Object.freeze({
+  claude: 'Claude Code',
+  codex: 'OpenAI Codex',
+  copilot: 'GitHub Copilot CLI',
+  grok: 'Grok CLI',
+  antigravity: 'Antigravity CLI',
+  gemini: 'Gemini CLI',
+  pi: 'Pi / Oh My Pi',
+  opencode: 'OpenCode / Kilo Code',
+  cursor: 'Cursor',
+});
 
 const SYNC_ITEMS = [
   'AGENTS.md',
   'README.md',
   'SPEC.md',
+  'INSTALL.md',
   'CREW_PROTOCOL.md',
   'LICENSE',
   'package.json',
@@ -70,6 +108,7 @@ const SYNC_ITEMS = [
   'agents',
   'skills',
   'hooks',
+  'lib',
   'assets',
   'favicon.ico',
 ];
@@ -125,7 +164,12 @@ function assertSafePluginId(value, context = 'pluginId') {
 
 function readCurrentVersion() {
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+    const rawPkg = readRegularFileBounded(path.join(ROOT, 'package.json'), {
+      baseDir: ROOT,
+      label: 'package.json',
+    });
+    const parsed = parseJsonPlainObject(rawPkg, 'package.json');
+    const raw = parsed.version;
     if (
       typeof raw === 'string' &&
       SAFE_VERSION_RE.test(raw) &&
@@ -138,7 +182,7 @@ function readCurrentVersion() {
   } catch {
     // Fallback to default version
   }
-  return '0.1.0';
+  return '0.1.6';
 }
 
 function getHomeDir(env = process.env) {
@@ -172,10 +216,10 @@ function resolveCmdShim(cmdPath) {
     return null;
   }
   try {
-    const stat = fs.lstatSync(cmdPath);
-    if (!stat.isFile() || stat.size > 16384) return null;
-
-    const content = fs.readFileSync(cmdPath, 'utf8');
+    const content = readRegularFileBounded(cmdPath, {
+      maxBytes: 16384,
+      label: 'cmd shim',
+    });
     const match = content.match(/"(?:%dp0%|%~dp0)[\\/]([^"\r\n]+\.(?:c?js|mjs))"/i);
     if (!match) return null;
 
@@ -302,7 +346,12 @@ function findBinaryOnPath(binaryName, env = process.env) {
       const candidate = path.join(dir, isWin ? `${binaryName}${ext}` : binaryName);
       try {
         const st = fs.statSync(candidate);
-        if (st.isFile()) return candidate;
+        if (!st.isFile()) continue;
+        if (!isWin) {
+          if ((st.mode & 0o111) === 0) continue;
+          fs.accessSync(candidate, fs.constants.X_OK);
+        }
+        return candidate;
       } catch {
         continue;
       }
@@ -332,13 +381,82 @@ function runCliSafe(binPath, args, env = process.env, timeoutMs = 25000) {
   };
 }
 
-function copyTreeFiltered(srcDir, destDir) {
-  fs.mkdirSync(destDir, { recursive: true });
-  for (const item of SYNC_ITEMS) {
-    const srcPath = path.join(srcDir, item);
-    if (!fs.existsSync(srcPath)) continue;
-    const destPath = path.join(destDir, item);
-    fs.cpSync(srcPath, destPath, { recursive: true, force: true });
+function isExcludedFromInstall(srcDir, candidatePath) {
+  const rel = path.relative(srcDir, candidatePath).replace(/\\/g, '/');
+  return rel === '.crew/flashmob' || rel.startsWith('.crew/flashmob/');
+}
+
+function copyTreeFiltered(srcDir, destDir, options = {}) {
+  const resolvedDest = path.resolve(destDir);
+  const label = options.label || 'target plugin directory';
+
+  assertNoSymlinksInAncestors(resolvedDest, options.baseDir);
+  const existingDest = assertNotSymlinkIfExists(resolvedDest, label);
+  if (existingDest) {
+    if (!existingDest.isDirectory()) {
+      throw new Error(`Refused overwriting non-directory ${label}: ${resolvedDest}`);
+    }
+    assertNoSymlinksInTree(resolvedDest, label);
+  }
+
+  const parentDir = path.dirname(resolvedDest);
+  assertNoSymlinksInAncestors(parentDir, options.baseDir);
+  fs.mkdirSync(parentDir, { recursive: true });
+  assertNotSymlinkIfExists(parentDir, 'parent directory');
+
+  const nonce = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  const stageDir = `${resolvedDest}.stage-${nonce}`;
+  const backupDir = `${resolvedDest}.bak-${nonce}`;
+  let movedToBackup = false;
+
+  try {
+    fs.mkdirSync(stageDir, { mode: 0o755 });
+    for (const item of SYNC_ITEMS) {
+      const srcPath = path.join(srcDir, item);
+      if (!fs.existsSync(srcPath)) continue;
+      assertNotSymlinkIfExists(srcPath, `source item ${item}`);
+      fs.cpSync(srcPath, path.join(stageDir, item), {
+        recursive: true,
+        force: true,
+        dereference: false,
+        filter: (candidate) => !isExcludedFromInstall(srcDir, candidate),
+      });
+    }
+    assertNoSymlinksInTree(stageDir, 'staged plugin directory');
+
+    const currentDest = assertNotSymlinkIfExists(resolvedDest, label);
+    if (currentDest) {
+      if (!currentDest.isDirectory()) {
+        throw new Error(`Refused overwriting non-directory ${label}: ${resolvedDest}`);
+      }
+      fs.renameSync(resolvedDest, backupDir);
+      movedToBackup = true;
+    }
+
+    fs.renameSync(stageDir, resolvedDest);
+    if (movedToBackup) {
+      try {
+        fs.rmSync(backupDir, { recursive: true, force: true });
+      } catch {
+        // Non-fatal backup cleanup failure
+      }
+    }
+  } catch (err) {
+    if (movedToBackup) {
+      try {
+        if (!fs.existsSync(resolvedDest) && fs.existsSync(backupDir)) {
+          fs.renameSync(backupDir, resolvedDest);
+        }
+      } catch {
+        // Ignore rollback failure
+      }
+    }
+    try {
+      fs.rmSync(stageDir, { recursive: true, force: true });
+    } catch {
+      // Ignore staging cleanup failure
+    }
+    throw err;
   }
 }
 
@@ -356,7 +474,7 @@ function getLatestCommitSha(env = process.env) {
 }
 
 // ---------------------------------------------------------------------------
-// Strict ^[a-z0-9-]+$ Grok TOML Merger (Single-Line & Multi-Line Safe)
+// Strict ^[a-z0-9-]+$ Grok TOML Merger (Single-Line & Multi-Line Fail-Closed)
 // ---------------------------------------------------------------------------
 
 function stripTomlCommentOutsideQuotes(line) {
@@ -380,69 +498,169 @@ function stripTomlCommentOutsideQuotes(line) {
   return line;
 }
 
-function extractTomlStringElements(block) {
-  const bracketStart = block.indexOf('[');
-  const bracketEnd = block.lastIndexOf(']');
-  if (bracketStart === -1 || bracketEnd <= bracketStart) return [];
-  const inner = block.slice(bracketStart + 1, bracketEnd);
-  const items = [];
+function advanceTomlMultilineState(line, state) {
   let i = 0;
-  while (i < inner.length) {
-    const ch = inner[i];
-    if (ch === '#') {
-      while (i < inner.length && inner[i] !== '\n') i += 1;
+  while (i < line.length) {
+    if (state.multilineQuote === '"""') {
+      if (line[i] === '\\' && i + 1 < line.length) {
+        i += 2;
+        continue;
+      }
+      if (line.startsWith('"""', i)) {
+        while (i + 3 < line.length && line[i + 3] === '"') {
+          i += 1;
+        }
+        i += 3;
+        state.multilineQuote = null;
+        continue;
+      }
+      i += 1;
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
+    if (state.multilineQuote === "'''") {
+      if (line.startsWith("'''", i)) {
+        while (i + 3 < line.length && line[i + 3] === "'") {
+          i += 1;
+        }
+        i += 3;
+        state.multilineQuote = null;
+        continue;
+      }
       i += 1;
+      continue;
+    }
+
+    const ch = line[i];
+    if (ch === '#') {
+      break;
+    }
+    if (line.startsWith('"""', i)) {
+      state.multilineQuote = '"""';
+      i += 3;
+      continue;
+    }
+    if (line.startsWith("'''", i)) {
+      state.multilineQuote = "'''";
+      i += 3;
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      while (i < line.length) {
+        if (line[i] === '\\' && i + 1 < line.length) {
+          i += 2;
+          continue;
+        }
+        if (line[i] === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      while (i < line.length && line[i] !== "'") {
+        i += 1;
+      }
+      if (i < line.length) i += 1;
+      continue;
+    }
+    i += 1;
+  }
+}
+
+function parseTomlStringArrayFromLines(lines, startLineIdx, bracketCol) {
+  const items = [];
+  let lineIdx = startLineIdx;
+  let col = bracketCol + 1;
+  let expectValueOrClose = true;
+
+  while (lineIdx < lines.length) {
+    const line = lines[lineIdx];
+    while (col < line.length && (line[col] === ' ' || line[col] === '\t')) {
+      col += 1;
+    }
+    if (col >= line.length || line[col] === '#') {
+      lineIdx += 1;
+      col = 0;
+      continue;
+    }
+
+    const ch = line[col];
+    if (ch === ']') {
+      col += 1;
+      while (col < line.length && (line[col] === ' ' || line[col] === '\t')) {
+        col += 1;
+      }
+      if (col < line.length && line[col] !== '#') {
+        throw new Error(
+          'Invalid Grok config.toml: unexpected trailing content after [plugins].enabled array'
+        );
+      }
+      return { items, endLineIdx: lineIdx };
+    }
+
+    if (!expectValueOrClose) {
+      if (ch === ',') {
+        expectValueOrClose = true;
+        col += 1;
+        continue;
+      }
+      throw new Error(
+        'Invalid Grok config.toml: expected comma or closing ] in [plugins].enabled array'
+      );
+    }
+
+    if (ch === '"' || ch === "'") {
+      const triple = ch === '"' ? '"""' : "'''";
+      if (line.startsWith(triple, col)) {
+        throw new Error(
+          'Invalid Grok config.toml: multiline string is not valid in [plugins].enabled array'
+        );
+      }
+      const quote = ch;
+      col += 1;
       let val = '';
       let closed = false;
-      while (i < inner.length) {
-        const c = inner[i];
-        if (quote === '"' && c === '\\' && i + 1 < inner.length) {
-          val += '\\' + inner[i + 1];
-          i += 2;
+      while (col < line.length) {
+        const c = line[col];
+        if (quote === '"' && c === '\\' && col + 1 < line.length) {
+          const next = line[col + 1];
+          val += next === '"' || next === '\\' ? next : `\\${next}`;
+          col += 2;
           continue;
         }
         if (c === quote) {
           closed = true;
-          i += 1;
+          col += 1;
           break;
         }
         val += c;
-        i += 1;
+        col += 1;
       }
-      if (closed) items.push(val);
-    } else {
-      i += 1;
+      if (!closed) {
+        throw new Error(
+          'Invalid Grok config.toml: unclosed string in [plugins].enabled array'
+        );
+      }
+      items.push(val);
+      expectValueOrClose = false;
+      continue;
     }
-  }
-  return items;
-}
 
-function countBracketDeltaOutsideQuotes(text) {
-  let delta = 0;
-  let inQuote = null;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (inQuote) {
-      if (inQuote === '"' && ch === '\\' && i + 1 < text.length) {
-        i += 1;
-        continue;
-      }
-      if (ch === inQuote) inQuote = null;
-    } else if (ch === '"' || ch === "'") {
-      inQuote = ch;
-    } else if (ch === '#') {
-      break;
-    } else if (ch === '[') {
-      delta += 1;
-    } else if (ch === ']') {
-      delta -= 1;
+    if (ch === '[') {
+      throw new Error(
+        'Invalid Grok config.toml: unclosed or invalid [plugins].enabled array'
+      );
     }
+    throw new Error(
+      'Invalid Grok config.toml: [plugins].enabled array must contain only string entries'
+    );
   }
-  return delta;
+
+  throw new Error('Invalid Grok config.toml: unclosed [plugins].enabled array');
 }
 
 function mergeGrokEnabledPluginsToml(tomlContent, pluginId) {
@@ -450,111 +668,119 @@ function mergeGrokEnabledPluginsToml(tomlContent, pluginId) {
   const text = String(tomlContent || '').replace(/\r\n/g, '\n');
   const lines = text.split('\n');
 
-  const hasRealPluginsHeader = lines.some(
-    (line) => stripTomlCommentOutsideQuotes(line).trim() === '[plugins]'
-  );
+  const state = { multilineQuote: null };
+  let hasRealPluginsHeader = false;
+  let inPlugins = false;
+  let firstPluginsInsertIdx = -1;
+  const collected = new Set();
+  const enabledSpans = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (state.multilineQuote !== null) {
+      advanceTomlMultilineState(line, state);
+      continue;
+    }
+
+    const code = stripTomlCommentOutsideQuotes(line);
+    const trimmed = code.trim();
+
+    if (/^\[.+\]$/.test(trimmed)) {
+      if (inPlugins && firstPluginsInsertIdx === -1) {
+        firstPluginsInsertIdx = i;
+      }
+      if (/^\[\s*(?:"plugins"|'plugins')\s*\]$/.test(trimmed)) {
+        throw new Error(
+          'Invalid Grok config.toml: quoted [plugins] table header is not supported'
+        );
+      }
+      inPlugins = /^\[\s*plugins\s*\]$/.test(trimmed);
+      if (inPlugins) {
+        hasRealPluginsHeader = true;
+      }
+      advanceTomlMultilineState(line, state);
+      continue;
+    }
+
+    if (inPlugins) {
+      if (/^(?:"enabled"|'enabled')\s*=/.test(trimmed)) {
+        throw new Error(
+          'Invalid Grok config.toml: quoted "enabled" key in [plugins] is not supported'
+        );
+      }
+      if (/^enabled\s*=/.test(trimmed)) {
+        const eqIdx = code.indexOf('=');
+        const rhs = code.slice(eqIdx + 1).trim();
+        if (!rhs.startsWith('[')) {
+          throw new Error(
+            'Invalid Grok config.toml: [plugins].enabled must be a TOML array of plugin IDs'
+          );
+        }
+        const rawEqIdx = line.indexOf('=');
+        const bracketCol = line.indexOf('[', rawEqIdx + 1);
+        const parsed = parseTomlStringArrayFromLines(lines, i, bracketCol);
+        for (const rawItem of parsed.items) {
+          const clean = rawItem.trim();
+          if (clean && clean.length <= 64 && SAFE_PLUGIN_ID_RE.test(clean)) {
+            collected.add(clean);
+          }
+        }
+        enabledSpans.push({ start: i, end: parsed.endLineIdx });
+        i = parsed.endLineIdx;
+        continue;
+      }
+    }
+
+    advanceTomlMultilineState(line, state);
+  }
+
+  if (state.multilineQuote !== null) {
+    throw new Error('Invalid Grok config.toml: unclosed multiline string');
+  }
+
   if (!hasRealPluginsHeader) {
     const prefix = text.trimEnd();
     return (prefix ? `${prefix}\n\n` : '') + `[plugins]\nenabled = ["${safePluginId}"]\n`;
-  }
-
-  const collected = new Set();
-  let scanInPlugins = false;
-  let collectingBlock = false;
-  let bracketDepth = 0;
-  let blockBuf = '';
-
-  const ingestBlock = (rawBlock) => {
-    for (const rawItem of extractTomlStringElements(rawBlock)) {
-      const clean = rawItem.trim();
-      if (clean && clean.length <= 64 && SAFE_PLUGIN_ID_RE.test(clean)) {
-        collected.add(clean);
-      }
-    }
-  };
-
-  for (const line of lines) {
-    const code = stripTomlCommentOutsideQuotes(line);
-    const trimmed = code.trim();
-    if (!collectingBlock && /^\[.+\]$/.test(trimmed)) {
-      scanInPlugins = trimmed === '[plugins]';
-      continue;
-    }
-    if (scanInPlugins && !collectingBlock && /^enabled\s*=\s*\[/.test(trimmed)) {
-      collectingBlock = true;
-      blockBuf = code;
-      bracketDepth = countBracketDeltaOutsideQuotes(code);
-      if (bracketDepth <= 0) {
-        ingestBlock(blockBuf);
-        collectingBlock = false;
-        blockBuf = '';
-      }
-      continue;
-    }
-    if (collectingBlock) {
-      blockBuf += '\n' + code;
-      bracketDepth += countBracketDeltaOutsideQuotes(code);
-      if (bracketDepth <= 0) {
-        ingestBlock(blockBuf);
-        collectingBlock = false;
-        blockBuf = '';
-      }
-    }
-  }
-  if (collectingBlock && blockBuf) {
-    ingestBlock(blockBuf);
   }
 
   collected.add(safePluginId);
   const formattedArray = `enabled = [${[...collected].map((p) => `"${p}"`).join(', ')}]`;
 
   const out = [];
-  let inPlugins = false;
-  let insertedEnabledLine = false;
-  let skippingBlock = false;
-  let skipDepth = 0;
-
-  for (const line of lines) {
-    const code = stripTomlCommentOutsideQuotes(line);
-    const trimmed = code.trim();
-    if (skippingBlock) {
-      skipDepth += countBracketDeltaOutsideQuotes(code);
-      if (skipDepth <= 0) {
-        skippingBlock = false;
+  if (enabledSpans.length > 0) {
+    let spanIdx = 0;
+    let inserted = false;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (spanIdx < enabledSpans.length && i === enabledSpans[spanIdx].start) {
+        if (!inserted) {
+          out.push(formattedArray);
+          inserted = true;
+        }
+        i = enabledSpans[spanIdx].end;
+        spanIdx += 1;
+        continue;
       }
-      continue;
+      out.push(lines[i]);
     }
-    if (/^\[.+\]$/.test(trimmed)) {
-      if (inPlugins && !insertedEnabledLine) {
-        out.push(formattedArray);
-        insertedEnabledLine = true;
-      }
-      inPlugins = trimmed === '[plugins]';
-      out.push(line);
-      continue;
-    }
-    if (inPlugins && /^enabled\s*=\s*\[/.test(trimmed)) {
-      if (!insertedEnabledLine) {
-        out.push(formattedArray);
-        insertedEnabledLine = true;
-      }
-      const depth = countBracketDeltaOutsideQuotes(code);
-      if (depth > 0) {
-        skippingBlock = true;
-        skipDepth = depth;
-      }
-      continue;
-    }
-    out.push(line);
+    return out.join('\n');
   }
-  if (inPlugins && !insertedEnabledLine) {
+
+  // [plugins] existed without an enabled key: insert at end of [plugins] table
+  const insertAt = firstPluginsInsertIdx === -1 ? lines.length : firstPluginsInsertIdx;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (i === insertAt) {
+      out.push(formattedArray);
+    }
+    out.push(lines[i]);
+  }
+  if (insertAt === lines.length) {
     out.push(formattedArray);
   }
   return out.join('\n');
 }
 
 // ---------------------------------------------------------------------------
-// 8-Harness Syncers (with Superseded Cache-Version & Duplicate Pruning)
+// 9-Harness Syncers (with Superseded Cache-Version & Duplicate Pruning)
 // ---------------------------------------------------------------------------
 
 function syncClaudeCode(binPath, home, version, commitSha, opts) {
@@ -562,11 +788,12 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
   const pluginsRoot = path.join(claudeRoot, 'plugins');
   const hasDir = fs.existsSync(claudeRoot);
   if (!binPath && !hasDir) {
-    return { harness: 'Claude Code', detected: false, action: 'skipped (not installed)' };
+    return { id: 'claude', harness: HARNESS_DISPLAY_LABELS.claude, detected: false, action: 'skipped (not installed)' };
   }
   if (opts.dryRun) {
     return {
-      harness: 'Claude Code',
+      id: 'claude',
+      harness: HARNESS_DISPLAY_LABELS.claude,
       detected: true,
       binary: binPath || claudeRoot,
       action: `would update to v${version} and prune superseded cache versions`,
@@ -574,99 +801,157 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
   }
 
   const actions = [];
+  let cliError = null;
   if (binPath) {
     runCliSafe(binPath, ['plugin', 'marketplace', 'add', REPO_SLUG], opts.env);
     runCliSafe(binPath, ['plugin', 'marketplace', 'update', PLUGIN_ID], opts.env);
     const up = runCliSafe(binPath, ['plugin', 'update', `${PLUGIN_ID}@${PLUGIN_ID}`], opts.env);
-    if (!up.ok) {
-      runCliSafe(binPath, ['plugin', 'install', `${PLUGIN_ID}@${PLUGIN_ID}`], opts.env);
+    const installRes = up.ok
+      ? up
+      : runCliSafe(binPath, ['plugin', 'install', `${PLUGIN_ID}@${PLUGIN_ID}`], opts.env);
+    if (installRes.ok) {
+      actions.push('CLI updated');
+    } else {
+      cliError = installRes.stderr || `CLI exited with status ${installRes.status}`;
     }
-    actions.push('CLI updated');
   }
 
-  if (fs.existsSync(pluginsRoot) || hasDir) {
-    fs.mkdirSync(pluginsRoot, { recursive: true });
-    const nowIso = new Date().toISOString();
-    const mpDir = path.join(pluginsRoot, 'marketplaces', PLUGIN_ID);
-    copyTreeFiltered(ROOT, mpDir);
+  const dirPresent = hasDir || fs.existsSync(claudeRoot) || fs.existsSync(pluginsRoot);
+  if (!dirPresent) {
+    const errMsg = cliError || 'Claude config directory not found and CLI install did not succeed';
+    return {
+      id: 'claude',
+      harness: HARNESS_DISPLAY_LABELS.claude,
+      detected: true,
+      ok: false,
+      error: errMsg,
+      binary: binPath || claudeRoot,
+      action: `error: ${errMsg}`,
+    };
+  }
 
-    const cacheParent = path.join(pluginsRoot, 'cache', PLUGIN_ID, PLUGIN_ID);
-    const targetCacheDir = path.join(cacheParent, version);
-    copyTreeFiltered(ROOT, targetCacheDir);
+  assertNoSymlinksInAncestors(claudeRoot, home);
+  assertNotSymlinkIfExists(claudeRoot, 'Claude config directory');
+  assertNotSymlinkIfExists(pluginsRoot, 'Claude plugins directory');
+  fs.mkdirSync(pluginsRoot, { recursive: true });
 
-    // Prune all superseded version directories instead of leaving stale copies behind
-    let prunedCount = 0;
-    if (fs.existsSync(cacheParent)) {
-      for (const entry of fs.readdirSync(cacheParent)) {
-        if (entry !== version) {
-          fs.rmSync(path.join(cacheParent, entry), { recursive: true, force: true });
-          prunedCount += 1;
-        }
+  const nowIso = new Date().toISOString();
+  const mpDir = path.join(pluginsRoot, 'marketplaces', PLUGIN_ID);
+  copyTreeFiltered(ROOT, mpDir, { baseDir: claudeRoot, label: 'Claude marketplace dir' });
+
+  const cacheParent = path.join(pluginsRoot, 'cache', PLUGIN_ID, PLUGIN_ID);
+  const targetCacheDir = path.join(cacheParent, version);
+  copyTreeFiltered(ROOT, targetCacheDir, { baseDir: claudeRoot, label: 'Claude cache dir' });
+
+  // Prune all superseded version directories instead of leaving stale copies behind
+  let prunedCount = 0;
+  const cacheParentStat = assertNotSymlinkIfExists(cacheParent, 'Claude cache parent');
+  if (cacheParentStat && cacheParentStat.isDirectory()) {
+    for (const entry of fs.readdirSync(cacheParent)) {
+      if (entry !== version) {
+        const stalePath = path.join(cacheParent, entry);
+        assertNotSymlinkIfExists(stalePath, `Claude stale cache entry ${entry}`);
+        fs.rmSync(stalePath, { recursive: true, force: true });
+        prunedCount += 1;
       }
     }
+  }
 
-    const knownMpFile = path.join(pluginsRoot, 'known_marketplaces.json');
-    try {
-      const known = fs.existsSync(knownMpFile)
-        ? JSON.parse(fs.readFileSync(knownMpFile, 'utf8'))
-        : {};
-      known[PLUGIN_ID] = {
-        source: { source: 'github', repo: REPO_SLUG },
-        installLocation: mpDir,
-        lastUpdated: nowIso,
-      };
-      fs.writeFileSync(knownMpFile, JSON.stringify(known, null, 2) + '\n', 'utf8');
-    } catch {
-      // Best-effort known_marketplaces.json sync
-    }
+  const knownMpFile = path.join(pluginsRoot, 'known_marketplaces.json');
+  const knownMpStat = assertNotSymlinkIfExists(knownMpFile, 'Claude known_marketplaces.json');
+  const known = knownMpStat
+    ? parseJsonPlainObject(
+        readRegularFileBounded(knownMpFile, {
+          baseDir: claudeRoot,
+          label: 'Claude known_marketplaces.json',
+        }),
+        'Claude known_marketplaces.json'
+      )
+    : {};
+  known[PLUGIN_ID] = {
+    source: { source: 'github', repo: REPO_SLUG },
+    installLocation: mpDir,
+    lastUpdated: nowIso,
+  };
+  writeFileAtomicSafe(knownMpFile, JSON.stringify(known, null, 2) + '\n', {
+    mode: 0o600,
+    baseDir: claudeRoot,
+    label: 'Claude known_marketplaces.json',
+  });
 
-    const installedFile = path.join(pluginsRoot, 'installed_plugins.json');
-    if (fs.existsSync(installedFile)) {
-      try {
-        const data = JSON.parse(fs.readFileSync(installedFile, 'utf8'));
-        data.plugins = data.plugins || {};
-        const key = `${PLUGIN_ID}@${PLUGIN_ID}`;
-        const prevEntry = Array.isArray(data.plugins[key]) && data.plugins[key][0];
-        data.plugins[key] = [
-          {
-            scope: (prevEntry && prevEntry.scope) || 'user',
-            installPath: targetCacheDir,
-            version,
-            installedAt: (prevEntry && prevEntry.installedAt) || nowIso,
-            lastUpdated: nowIso,
-            ...(commitSha ? { gitCommitSha: commitSha } : {}),
-          },
-        ];
-        fs.writeFileSync(installedFile, JSON.stringify(data, null, 2) + '\n', 'utf8');
-      } catch {
-        // Best-effort installed_plugins.json sync
-      }
-    }
+  const installedFile = path.join(pluginsRoot, 'installed_plugins.json');
+  const installedStat = assertNotSymlinkIfExists(installedFile, 'Claude installed_plugins.json');
+  const data = installedStat
+    ? parseJsonPlainObject(
+        readRegularFileBounded(installedFile, {
+          baseDir: claudeRoot,
+          label: 'Claude installed_plugins.json',
+        }),
+        'Claude installed_plugins.json'
+      )
+    : { version: 2, plugins: {} };
+  if (data.plugins !== undefined && !isPlainObject(data.plugins)) {
+    throw new Error('Invalid Claude installed_plugins.json: "plugins" must be a JSON plain object');
+  }
+  data.plugins = data.plugins || {};
+  const key = `${PLUGIN_ID}@${PLUGIN_ID}`;
+  const prevEntry = Array.isArray(data.plugins[key]) && data.plugins[key][0];
+  data.plugins[key] = [
+    {
+      scope: (prevEntry && prevEntry.scope) || 'user',
+      installPath: targetCacheDir,
+      version,
+      installedAt: (prevEntry && prevEntry.installedAt) || nowIso,
+      lastUpdated: nowIso,
+      ...(commitSha ? { gitCommitSha: commitSha } : {}),
+    },
+  ];
+  writeFileAtomicSafe(installedFile, JSON.stringify(data, null, 2) + '\n', {
+    mode: 0o600,
+    baseDir: claudeRoot,
+    label: 'Claude installed_plugins.json',
+  });
 
-    const settingsFile = path.join(claudeRoot, 'settings.json');
-    if (fs.existsSync(settingsFile)) {
-      try {
-        const s = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
-        s.enabledPlugins = s.enabledPlugins || {};
-        s.enabledPlugins[`${PLUGIN_ID}@${PLUGIN_ID}`] = true;
-        s.extraKnownMarketplaces = s.extraKnownMarketplaces || {};
-        s.extraKnownMarketplaces[PLUGIN_ID] = {
-          source: { source: 'github', repo: REPO_SLUG },
-        };
-        fs.writeFileSync(settingsFile, JSON.stringify(s, null, 2) + '\n', 'utf8');
-      } catch {
-        // Best-effort settings.json sync
-      }
-    }
-
-    actions.push(
-      `cache & marketplaces synced -> v${version}${prunedCount > 0 ? ` (pruned ${prunedCount} old)` : ''}`
+  const settingsFile = path.join(claudeRoot, 'settings.json');
+  const settingsStat = assertNotSymlinkIfExists(settingsFile, 'Claude settings.json');
+  const s = settingsStat
+    ? parseJsonPlainObject(
+        readRegularFileBounded(settingsFile, {
+          baseDir: claudeRoot,
+          label: 'Claude settings.json',
+        }),
+        'Claude settings.json'
+      )
+    : {};
+  if (s.enabledPlugins !== undefined && !isPlainObject(s.enabledPlugins)) {
+    throw new Error('Invalid Claude settings.json: "enabledPlugins" must be a JSON plain object');
+  }
+  if (s.extraKnownMarketplaces !== undefined && !isPlainObject(s.extraKnownMarketplaces)) {
+    throw new Error(
+      'Invalid Claude settings.json: "extraKnownMarketplaces" must be a JSON plain object'
     );
   }
+  s.enabledPlugins = s.enabledPlugins || {};
+  s.enabledPlugins[`${PLUGIN_ID}@${PLUGIN_ID}`] = true;
+  s.extraKnownMarketplaces = s.extraKnownMarketplaces || {};
+  s.extraKnownMarketplaces[PLUGIN_ID] = {
+    source: { source: 'github', repo: REPO_SLUG },
+  };
+  writeFileAtomicSafe(settingsFile, JSON.stringify(s, null, 2) + '\n', {
+    mode: 0o600,
+    baseDir: claudeRoot,
+    label: 'Claude settings.json',
+  });
+
+  actions.push(
+    `cache & marketplaces synced -> v${version}${prunedCount > 0 ? ` (pruned ${prunedCount} old)` : ''}`
+  );
 
   return {
-    harness: 'Claude Code',
+    id: 'claude',
+    harness: HARNESS_DISPLAY_LABELS.claude,
     detected: true,
+    ok: true,
     binary: binPath || claudeRoot,
     action: actions.join(' · '),
   };
@@ -677,11 +962,12 @@ function syncCodex(binPath, home, version, opts) {
   const codexRoot = (opts.env && opts.env.CODEX_HOME) || path.join(home, '.codex');
   const hasDir = fs.existsSync(codexRoot);
   if (!binPath && !hasDir) {
-    return { harness: 'OpenAI Codex', detected: false, action: 'skipped (not installed)' };
+    return { id: 'codex', harness: HARNESS_DISPLAY_LABELS.codex, detected: false, action: 'skipped (not installed)' };
   }
   if (opts.dryRun) {
     return {
-      harness: 'OpenAI Codex',
+      id: 'codex',
+      harness: HARNESS_DISPLAY_LABELS.codex,
       detected: true,
       binary: binPath || codexRoot,
       action: `would update to v${version} and prune superseded caches`,
@@ -689,76 +975,111 @@ function syncCodex(binPath, home, version, opts) {
   }
 
   const actions = [];
+  let cliError = null;
   if (binPath) {
     runCliSafe(binPath, ['plugin', 'marketplace', 'add', REPO_SLUG], opts.env);
-    runCliSafe(binPath, ['plugin', 'add', `${PLUGIN_ID}@${PLUGIN_ID}`], opts.env);
-    actions.push('CLI updated');
+    const addRes = runCliSafe(binPath, ['plugin', 'add', `${PLUGIN_ID}@${PLUGIN_ID}`], opts.env);
+    if (addRes.ok) {
+      actions.push('CLI updated');
+    } else {
+      cliError = addRes.stderr || `CLI exited with status ${addRes.status}`;
+    }
   }
 
-  if (hasDir || fs.existsSync(codexRoot)) {
-    const personaCacheRoot = path.join(codexRoot, 'plugins', 'cache', PLUGIN_ID);
-    const cacheParent = path.join(personaCacheRoot, PLUGIN_ID);
-    const targetCacheDir = path.join(cacheParent, version);
-    copyTreeFiltered(ROOT, targetCacheDir);
+  if (!hasDir && !fs.existsSync(codexRoot)) {
+    const errMsg = cliError || 'Codex config directory not found and CLI install did not succeed';
+    return {
+      id: 'codex',
+      harness: HARNESS_DISPLAY_LABELS.codex,
+      detected: true,
+      ok: false,
+      error: errMsg,
+      binary: binPath || codexRoot,
+      action: `error: ${errMsg}`,
+    };
+  }
 
-    // Prune superseded version directories AND stale plugin-install-* siblings
-    let prunedCount = 0;
-    if (fs.existsSync(cacheParent)) {
-      for (const entry of fs.readdirSync(cacheParent)) {
-        if (entry !== version) {
-          fs.rmSync(path.join(cacheParent, entry), { recursive: true, force: true });
-          prunedCount += 1;
-        }
+  assertNoSymlinksInAncestors(codexRoot, home);
+  assertNotSymlinkIfExists(codexRoot, 'Codex config directory');
+
+  const personaCacheRoot = path.join(codexRoot, 'plugins', 'cache', PLUGIN_ID);
+  const cacheParent = path.join(personaCacheRoot, PLUGIN_ID);
+  const targetCacheDir = path.join(cacheParent, version);
+  copyTreeFiltered(ROOT, targetCacheDir, { baseDir: codexRoot, label: 'Codex cache dir' });
+
+  // Prune superseded version directories AND stale plugin-install-* siblings
+  let prunedCount = 0;
+  const cacheParentStat = assertNotSymlinkIfExists(cacheParent, 'Codex cache parent');
+  if (cacheParentStat && cacheParentStat.isDirectory()) {
+    for (const entry of fs.readdirSync(cacheParent)) {
+      if (entry !== version) {
+        const stalePath = path.join(cacheParent, entry);
+        assertNotSymlinkIfExists(stalePath, `Codex stale cache entry ${entry}`);
+        fs.rmSync(stalePath, { recursive: true, force: true });
+        prunedCount += 1;
       }
     }
-    if (fs.existsSync(personaCacheRoot)) {
-      for (const sibling of fs.readdirSync(personaCacheRoot)) {
-        if (sibling.startsWith('plugin-install-')) {
-          fs.rmSync(path.join(personaCacheRoot, sibling), { recursive: true, force: true });
-          prunedCount += 1;
-        }
+  }
+  const personaCacheStat = assertNotSymlinkIfExists(personaCacheRoot, 'Codex persona cache root');
+  if (personaCacheStat && personaCacheStat.isDirectory()) {
+    for (const sibling of fs.readdirSync(personaCacheRoot)) {
+      if (sibling.startsWith('plugin-install-')) {
+        const staleSibling = path.join(personaCacheRoot, sibling);
+        assertNotSymlinkIfExists(staleSibling, `Codex stale sibling ${sibling}`);
+        fs.rmSync(staleSibling, { recursive: true, force: true });
+        prunedCount += 1;
       }
     }
+  }
 
-    const codexConfig = path.join(codexRoot, 'config.toml');
-    if (fs.existsSync(codexConfig)) {
-      try {
-        let toml = fs.readFileSync(codexConfig, 'utf8');
-        let changed = false;
-        if (!toml.includes(`[marketplaces.${PLUGIN_ID}]`)) {
-          toml =
-            toml.trimEnd() +
-            `\n\n[marketplaces.${PLUGIN_ID}]\nsource_type = "git"\nsource = "${REPO_GIT_URL}"\n`;
-          changed = true;
-        }
-        if (!toml.includes(`[plugins."${PLUGIN_ID}@${PLUGIN_ID}"]`)) {
-          toml =
-            toml.trimEnd() + `\n\n[plugins."${PLUGIN_ID}@${PLUGIN_ID}"]\nenabled = true\n`;
-          changed = true;
-        } else {
-          const updated = toml.replace(
-            /(\[plugins\."userchamp@userchamp"\]\s*\n\s*enabled\s*=\s*)false/g,
-            '$1true'
-          );
-          if (updated !== toml) {
-            toml = updated;
-            changed = true;
-          }
-        }
-        if (changed) fs.writeFileSync(codexConfig, toml, 'utf8');
-      } catch {
-        // Best-effort Codex config.toml sync
-      }
-    }
-
-    actions.push(
-      `cache & config.toml synced -> v${version}${prunedCount > 0 ? ` (pruned ${prunedCount} stale)` : ''}`
+  const codexConfig = path.join(codexRoot, 'config.toml');
+  const codexConfigStat = assertNotSymlinkIfExists(codexConfig, 'Codex config.toml');
+  let toml = codexConfigStat
+    ? readRegularFileBounded(codexConfig, {
+        baseDir: codexRoot,
+        label: 'Codex config.toml',
+      })
+    : '';
+  let changed = !codexConfigStat;
+  if (!toml.includes(`[marketplaces.${PLUGIN_ID}]`)) {
+    const prefix = toml.trimEnd();
+    toml =
+      (prefix ? `${prefix}\n\n` : '') +
+      `[marketplaces.${PLUGIN_ID}]\nsource_type = "git"\nsource = "${REPO_GIT_URL}"\n`;
+    changed = true;
+  }
+  if (!toml.includes(`[plugins."${PLUGIN_ID}@${PLUGIN_ID}"]`)) {
+    const prefix = toml.trimEnd();
+    toml =
+      (prefix ? `${prefix}\n\n` : '') + `[plugins."${PLUGIN_ID}@${PLUGIN_ID}"]\nenabled = true\n`;
+    changed = true;
+  } else {
+    const updated = toml.replace(
+      /(\[plugins\."userchamp@userchamp"\]\s*\n\s*enabled\s*=\s*)false/g,
+      '$1true'
     );
+    if (updated !== toml) {
+      toml = updated;
+      changed = true;
+    }
   }
+  if (changed) {
+    writeFileAtomicSafe(codexConfig, toml, {
+      mode: 0o600,
+      baseDir: codexRoot,
+      label: 'Codex config.toml',
+    });
+  }
+
+  actions.push(
+    `cache & config.toml synced -> v${version}${prunedCount > 0 ? ` (pruned ${prunedCount} stale)` : ''}`
+  );
 
   return {
-    harness: 'OpenAI Codex',
+    id: 'codex',
+    harness: HARNESS_DISPLAY_LABELS.codex,
     detected: true,
+    ok: true,
     binary: binPath || codexRoot,
     action: actions.join(' · ') || `updated to v${version}`,
   };
@@ -768,11 +1089,12 @@ function syncGrok(binPath, home, version, commitSha, opts) {
   const grokRoot = path.join(home, '.grok');
   const hasDir = fs.existsSync(grokRoot);
   if (!binPath && !hasDir) {
-    return { harness: 'Grok CLI', detected: false, action: 'skipped (not installed)' };
+    return { id: 'grok', harness: HARNESS_DISPLAY_LABELS.grok, detected: false, action: 'skipped (not installed)' };
   }
   if (opts.dryRun) {
     return {
-      harness: 'Grok CLI',
+      id: 'grok',
+      harness: HARNESS_DISPLAY_LABELS.grok,
       detected: true,
       binary: binPath || grokRoot,
       action: `would update to v${version} and prune duplicate installs`,
@@ -780,114 +1102,158 @@ function syncGrok(binPath, home, version, commitSha, opts) {
   }
 
   const actions = [];
+  let cliError = null;
   if (binPath) {
-    runCliSafe(binPath, ['plugin', 'install', REPO_SLUG, '--trust'], opts.env);
-    actions.push('CLI updated');
+    const cliRes = runCliSafe(binPath, ['plugin', 'install', REPO_SLUG, '--trust'], opts.env);
+    if (cliRes.ok) {
+      actions.push('CLI updated');
+    } else {
+      cliError = cliRes.stderr || `CLI exited with status ${cliRes.status}`;
+    }
   }
+
+  if (!hasDir && !fs.existsSync(grokRoot)) {
+    const errMsg = cliError || 'Grok config directory not found and CLI install did not succeed';
+    return {
+      id: 'grok',
+      harness: HARNESS_DISPLAY_LABELS.grok,
+      detected: true,
+      ok: false,
+      error: errMsg,
+      binary: binPath || grokRoot,
+      action: `error: ${errMsg}`,
+    };
+  }
+
+  assertNoSymlinksInAncestors(grokRoot, home);
+  assertNotSymlinkIfExists(grokRoot, 'Grok config directory');
 
   const nowIso = new Date().toISOString();
   const grokConfig = path.join(grokRoot, 'config.toml');
-  if (fs.existsSync(grokConfig)) {
-    try {
-      const raw = fs.readFileSync(grokConfig, 'utf8');
-      const normalized = mergeGrokEnabledPluginsToml(raw, PLUGIN_ID);
-      if (normalized !== raw) {
-        fs.writeFileSync(grokConfig, normalized, 'utf8');
-        actions.push('merged config.toml');
-      }
-    } catch {
-      // Best-effort Grok config.toml merge
+  const grokConfigStat = assertNotSymlinkIfExists(grokConfig, 'Grok config.toml');
+  if (grokConfigStat) {
+    const raw = readRegularFileBounded(grokConfig, {
+      baseDir: grokRoot,
+      label: 'Grok config.toml',
+    });
+    const normalized = mergeGrokEnabledPluginsToml(raw, PLUGIN_ID);
+    if (normalized !== raw) {
+      writeFileAtomicSafe(grokConfig, normalized, {
+        mode: 0o600,
+        baseDir: grokRoot,
+        label: 'Grok config.toml',
+      });
+      actions.push('merged config.toml');
     }
+  } else {
+    const freshToml = mergeGrokEnabledPluginsToml('', PLUGIN_ID);
+    writeFileAtomicSafe(grokConfig, freshToml, {
+      mode: 0o600,
+      baseDir: grokRoot,
+      label: 'Grok config.toml',
+    });
+    actions.push('created config.toml');
   }
 
   const installedDir = path.join(grokRoot, 'installed-plugins');
-  if (fs.existsSync(installedDir)) {
-    const hashDirRe = new RegExp(`^${PLUGIN_ID}-[0-9a-f]{6,}$`, 'i');
-    const matchingDirs = fs
-      .readdirSync(installedDir, { withFileTypes: true })
-      .filter(
-        (d) =>
-          d.isDirectory() &&
-          (d.name.toLowerCase() === PLUGIN_ID ||
-            d.name.toLowerCase() === `${PLUGIN_ID}-local` ||
-            d.name.toLowerCase().startsWith(`${PLUGIN_ID}-`))
-      )
-      .map((d) => {
-        const full = path.join(installedDir, d.name);
-        let mtimeMs = 0;
-        try {
-          mtimeMs = fs.statSync(full).mtimeMs;
-        } catch {
-          mtimeMs = 0;
-        }
-        const priority = hashDirRe.test(d.name)
-          ? 0
-          : d.name.toLowerCase() === `${PLUGIN_ID}-local`
-            ? 1
-            : 2;
-        return { name: d.name, full, priority, mtimeMs };
-      })
-      .sort((a, b) => {
-        if (a.priority !== b.priority) return a.priority - b.priority;
-        return b.mtimeMs - a.mtimeMs;
-      });
+  assertNotSymlinkIfExists(installedDir, 'Grok installed-plugins');
+  fs.mkdirSync(installedDir, { recursive: true });
 
-    const canonical = matchingDirs[0];
-    const targetFolder = (canonical && canonical.name) || `${PLUGIN_ID}-local`;
-    const targetPath = path.join(installedDir, targetFolder);
-    copyTreeFiltered(ROOT, targetPath);
-
-    // Prune duplicate userchamp-* directories and stale registry.json keys
-    let prunedCount = 0;
-    for (const stale of matchingDirs.slice(1)) {
+  const hashDirRe = new RegExp(`^${PLUGIN_ID}-[0-9a-f]{6,}$`, 'i');
+  const matchingDirs = fs
+    .readdirSync(installedDir, { withFileTypes: true })
+    .filter(
+      (d) =>
+        d.isDirectory() &&
+        !d.isSymbolicLink() &&
+        (d.name.toLowerCase() === PLUGIN_ID ||
+          d.name.toLowerCase() === `${PLUGIN_ID}-local` ||
+          d.name.toLowerCase().startsWith(`${PLUGIN_ID}-`))
+    )
+    .map((d) => {
+      const full = path.join(installedDir, d.name);
+      let mtimeMs = 0;
       try {
-        fs.rmSync(stale.full, { recursive: true, force: true });
-        prunedCount += 1;
+        mtimeMs = fs.lstatSync(full).mtimeMs;
       } catch {
-        // Ignore cleanup failure
+        mtimeMs = 0;
       }
-    }
+      const priority = hashDirRe.test(d.name)
+        ? 0
+        : d.name.toLowerCase() === `${PLUGIN_ID}-local`
+          ? 1
+          : 2;
+      return { name: d.name, full, priority, mtimeMs };
+    })
+    .sort((a, b) => {
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      return b.mtimeMs - a.mtimeMs;
+    });
 
-    const regFile = path.join(installedDir, 'registry.json');
-    try {
-      const reg = fs.existsSync(regFile)
-        ? JSON.parse(fs.readFileSync(regFile, 'utf8'))
-        : { version: 1, repos: {} };
-      reg.repos = reg.repos || {};
-      for (const regKey of Object.keys(reg.repos)) {
-        const lower = regKey.toLowerCase();
-        if (
-          regKey !== targetFolder &&
-          (lower === PLUGIN_ID || lower === `${PLUGIN_ID}-local` || lower.startsWith(`${PLUGIN_ID}-`))
-        ) {
-          delete reg.repos[regKey];
-        }
-      }
-      const existing = reg.repos[targetFolder];
-      reg.repos[targetFolder] = {
-        kind: {
-          type: 'Git',
-          url: REPO_URL,
-          commit: commitSha || (existing && existing.kind && existing.kind.commit) || 'HEAD',
-        },
-        installed_at: (existing && existing.installed_at) || nowIso,
-        updated_at: nowIso,
-        path: targetPath,
-        plugins: { [PLUGIN_ID]: {} },
-      };
-      fs.writeFileSync(regFile, JSON.stringify(reg, null, 2) + '\n', 'utf8');
-    } catch {
-      // Best-effort registry.json update
-    }
+  const canonical = matchingDirs[0];
+  const targetFolder = (canonical && canonical.name) || `${PLUGIN_ID}-local`;
+  const targetPath = path.join(installedDir, targetFolder);
+  copyTreeFiltered(ROOT, targetPath, { baseDir: grokRoot, label: 'Grok plugin dir' });
 
-    actions.push(
-      `synced ${targetFolder} -> v${version}${prunedCount > 0 ? ` (pruned ${prunedCount} duplicate)` : ''}`
-    );
+  // Prune duplicate userchamp-* directories and stale registry.json keys
+  let prunedCount = 0;
+  for (const stale of matchingDirs.slice(1)) {
+    assertNotSymlinkIfExists(stale.full, `Grok duplicate plugin dir ${stale.name}`);
+    fs.rmSync(stale.full, { recursive: true, force: true });
+    prunedCount += 1;
   }
 
+  const regFile = path.join(installedDir, 'registry.json');
+  const regStat = assertNotSymlinkIfExists(regFile, 'Grok registry.json');
+  const reg = regStat
+    ? parseJsonPlainObject(
+        readRegularFileBounded(regFile, {
+          baseDir: grokRoot,
+          label: 'Grok registry.json',
+        }),
+        'Grok registry.json'
+      )
+    : { version: 1, repos: {} };
+  if (reg.repos !== undefined && !isPlainObject(reg.repos)) {
+    throw new Error('Invalid Grok registry.json: "repos" must be a JSON plain object');
+  }
+  reg.repos = reg.repos || {};
+  for (const regKey of Object.keys(reg.repos)) {
+    const lower = regKey.toLowerCase();
+    if (
+      regKey !== targetFolder &&
+      (lower === PLUGIN_ID || lower === `${PLUGIN_ID}-local` || lower.startsWith(`${PLUGIN_ID}-`))
+    ) {
+      delete reg.repos[regKey];
+    }
+  }
+  const existing = reg.repos[targetFolder];
+  reg.repos[targetFolder] = {
+    kind: {
+      type: 'Git',
+      url: REPO_URL,
+      commit: commitSha || (existing && existing.kind && existing.kind.commit) || 'HEAD',
+    },
+    installed_at: (existing && existing.installed_at) || nowIso,
+    updated_at: nowIso,
+    path: targetPath,
+    plugins: { [PLUGIN_ID]: {} },
+  };
+  writeFileAtomicSafe(regFile, JSON.stringify(reg, null, 2) + '\n', {
+    mode: 0o600,
+    baseDir: grokRoot,
+    label: 'Grok registry.json',
+  });
+
+  actions.push(
+    `synced ${targetFolder} -> v${version}${prunedCount > 0 ? ` (pruned ${prunedCount} duplicate)` : ''}`
+  );
+
   return {
-    harness: 'Grok CLI',
+    id: 'grok',
+    harness: HARNESS_DISPLAY_LABELS.grok,
     detected: true,
+    ok: true,
     binary: binPath || grokRoot,
     action: actions.join(' · ') || `updated to v${version}`,
   };
@@ -902,19 +1268,27 @@ function syncAntigravity(binPath, home, version, opts) {
     opts && opts.env
   );
   if (!binPath && !hasDir) {
-    return { harness: 'Antigravity CLI', detected: false, action: 'skipped (not installed)' };
+    return { id: 'antigravity', harness: HARNESS_DISPLAY_LABELS.antigravity, detected: false, action: 'skipped (not installed)' };
   }
   if (opts.dryRun) {
     return {
-      harness: 'Antigravity CLI',
+      id: 'antigravity',
+      harness: HARNESS_DISPLAY_LABELS.antigravity,
       detected: true,
       binary: binPath || agyPluginDir,
       action: `would update to v${version} (mode=${antigravityMode})`,
     };
   }
 
+  let cliError = null;
+  let cliOk = false;
   if (binPath) {
-    runCliSafe(binPath, ['plugin', 'install', REPO_URL], opts.env);
+    const cliRes = runCliSafe(binPath, ['plugin', 'install', REPO_URL], opts.env);
+    if (cliRes.ok) {
+      cliOk = true;
+    } else {
+      cliError = cliRes.stderr || `CLI exited with status ${cliRes.status}`;
+    }
   }
   let hasPluginDir = false;
   try {
@@ -923,20 +1297,32 @@ function syncAntigravity(binPath, home, version, opts) {
   } catch {
     hasPluginDir = false;
   }
+  if (!hasDir && !hasPluginDir && !cliOk) {
+    const errMsg = cliError || 'Antigravity plugins directory not found and CLI install did not succeed';
+    return {
+      id: 'antigravity',
+      harness: HARNESS_DISPLAY_LABELS.antigravity,
+      detected: true,
+      ok: false,
+      error: errMsg,
+      binary: binPath || agyPluginDir,
+      action: `error: ${errMsg}`,
+    };
+  }
   if (hasDir || hasPluginDir) {
-    if (hasPluginDir && fs.lstatSync(agyPluginDir).isSymbolicLink()) {
-      throw new Error(`Anti-hijack violation: Antigravity pluginDir must not be a symlink (${agyPluginDir})`);
-    }
-    copyTreeFiltered(ROOT, agyPluginDir);
+    assertNotSymlinkIfExists(agyPluginDir, 'Antigravity pluginDir');
+    copyTreeFiltered(ROOT, agyPluginDir, { baseDir: home, label: 'Antigravity pluginDir' });
     hasPluginDir = true;
   }
   if (hasPluginDir) {
-    applyAntigravityPluginMode(agyPluginDir, antigravityMode);
+    applyAntigravityPluginMode(agyPluginDir, antigravityMode, { baseDir: home });
     syncAntigravityGlobalRule(home, antigravityMode);
   }
   return {
-    harness: 'Antigravity CLI',
+    id: 'antigravity',
+    harness: HARNESS_DISPLAY_LABELS.antigravity,
     detected: true,
+    ok: true,
     binary: binPath || agyPluginDir,
     action: `synced ~/.gemini/config/plugins/${PLUGIN_ID} -> v${version} (mode=${antigravityMode})`,
   };
@@ -947,11 +1333,12 @@ function syncGeminiCli(binPath, home, version, opts) {
   const geminiExtRoot = path.join(geminiRoot, 'extensions');
   const hasDir = fs.existsSync(geminiExtRoot);
   if (!binPath && !hasDir) {
-    return { harness: 'Gemini CLI', detected: false, action: 'skipped (not installed)' };
+    return { id: 'gemini', harness: HARNESS_DISPLAY_LABELS.gemini, detected: false, action: 'skipped (not installed)' };
   }
   if (opts.dryRun) {
     return {
-      harness: 'Gemini CLI',
+      id: 'gemini',
+      harness: HARNESS_DISPLAY_LABELS.gemini,
       detected: true,
       binary: binPath || geminiExtRoot,
       action: `would update to v${version}`,
@@ -959,12 +1346,25 @@ function syncGeminiCli(binPath, home, version, opts) {
   }
 
   const extDir = path.join(geminiExtRoot, PLUGIN_ID);
-  if (fs.existsSync(geminiRoot)) {
-    copyTreeFiltered(ROOT, extDir);
+  if (!fs.existsSync(geminiRoot)) {
+    const errMsg = 'Gemini config directory (~/.gemini) not found';
+    return {
+      id: 'gemini',
+      harness: HARNESS_DISPLAY_LABELS.gemini,
+      detected: true,
+      ok: false,
+      error: errMsg,
+      binary: binPath || extDir,
+      action: `error: ${errMsg}`,
+    };
   }
+  assertNoSymlinksInAncestors(extDir, home);
+  copyTreeFiltered(ROOT, extDir, { baseDir: home, label: 'Gemini extension dir' });
   return {
-    harness: 'Gemini CLI',
+    id: 'gemini',
+    harness: HARNESS_DISPLAY_LABELS.gemini,
     detected: true,
+    ok: true,
     binary: binPath || extDir,
     action: `synced ~/.gemini/extensions/${PLUGIN_ID} -> v${version}`,
   };
@@ -974,11 +1374,12 @@ function syncCopilotCli(binPath, home, version, opts) {
   const copilotRoot = path.join(home, '.copilot');
   const hasDir = fs.existsSync(copilotRoot);
   if (!binPath && !hasDir) {
-    return { harness: 'GitHub Copilot CLI', detected: false, action: 'skipped (not installed)' };
+    return { id: 'copilot', harness: HARNESS_DISPLAY_LABELS.copilot, detected: false, action: 'skipped (not installed)' };
   }
   if (opts.dryRun) {
     return {
-      harness: 'GitHub Copilot CLI',
+      id: 'copilot',
+      harness: HARNESS_DISPLAY_LABELS.copilot,
       detected: true,
       binary: binPath || copilotRoot,
       action: `would update to v${version}`,
@@ -986,89 +1387,141 @@ function syncCopilotCli(binPath, home, version, opts) {
   }
 
   const actions = [];
+  let cliError = null;
   if (binPath) {
     runCliSafe(binPath, ['plugin', 'marketplace', 'add', REPO_SLUG], opts.env);
     const up = runCliSafe(binPath, ['plugin', 'update', `${PLUGIN_ID}@${PLUGIN_ID}`], opts.env);
-    if (!up.ok) {
-      runCliSafe(binPath, ['plugin', 'install', `${PLUGIN_ID}@${PLUGIN_ID}`], opts.env);
+    const installRes = up.ok
+      ? up
+      : runCliSafe(binPath, ['plugin', 'install', `${PLUGIN_ID}@${PLUGIN_ID}`], opts.env);
+    if (installRes.ok) {
+      actions.push(`CLI updated -> v${version}`);
+    } else {
+      cliError = installRes.stderr || `CLI exited with status ${installRes.status}`;
     }
-    actions.push(`CLI updated -> v${version}`);
   }
-  if (hasDir) {
+  if (hasDir || fs.existsSync(copilotRoot)) {
     const dest = path.join(copilotRoot, 'plugins', PLUGIN_ID);
-    copyTreeFiltered(ROOT, dest);
+    copyTreeFiltered(ROOT, dest, { baseDir: home, label: 'Copilot plugin dir' });
     actions.push(`synced ~/.copilot/plugins/${PLUGIN_ID} -> v${version}`);
+  } else if (actions.length === 0) {
+    const errMsg = cliError || 'Copilot config directory not found and CLI install did not succeed';
+    return {
+      id: 'copilot',
+      harness: HARNESS_DISPLAY_LABELS.copilot,
+      detected: true,
+      ok: false,
+      error: errMsg,
+      binary: binPath || copilotRoot,
+      action: `error: ${errMsg}`,
+    };
   }
   return {
-    harness: 'GitHub Copilot CLI',
+    id: 'copilot',
+    harness: HARNESS_DISPLAY_LABELS.copilot,
     detected: true,
+    ok: true,
     binary: binPath || copilotRoot,
     action: actions.join(' · '),
   };
 }
 
-function syncPiAndOpenCode(bins, home, version, opts) {
-  const results = [];
+function syncPi(bins, home, version, opts) {
   const piBin = bins.pi || bins.omp;
   const piDir = path.join(home, '.pi', 'agent', 'extensions');
-  if (piBin || fs.existsSync(piDir)) {
-    if (opts.dryRun) {
-      results.push({
-        harness: 'Pi / Oh My Pi',
-        detected: true,
-        binary: piBin || piDir,
-        action: `would sync pi-extension -> v${version}`,
-      });
-    } else {
-      if (piBin) runCliSafe(piBin, ['install', ROOT], opts.env);
-      if (fs.existsSync(piDir)) {
-        copyTreeFiltered(ROOT, path.join(piDir, PLUGIN_ID));
-      }
-      results.push({
-        harness: 'Pi / Oh My Pi',
-        detected: true,
-        binary: piBin || piDir,
-        action: `synced pi-extension -> v${version}`,
-      });
-    }
-  } else {
-    results.push({ harness: 'Pi / Oh My Pi', detected: false, action: 'skipped (not installed)' });
+  if (!piBin && !fs.existsSync(piDir)) {
+    return { id: 'pi', harness: HARNESS_DISPLAY_LABELS.pi, detected: false, action: 'skipped (not installed)' };
   }
+  if (opts.dryRun) {
+    return {
+      id: 'pi',
+      harness: HARNESS_DISPLAY_LABELS.pi,
+      detected: true,
+      binary: piBin || piDir,
+      action: `would sync pi-extension -> v${version}`,
+    };
+  }
+  let cliOk = false;
+  let cliError = null;
+  if (piBin) {
+    const cliRes = runCliSafe(piBin, ['install', ROOT], opts.env);
+    if (cliRes.ok) {
+      cliOk = true;
+    } else {
+      cliError = cliRes.stderr || `CLI exited with status ${cliRes.status}`;
+    }
+  }
+  if (fs.existsSync(piDir)) {
+    copyTreeFiltered(ROOT, path.join(piDir, PLUGIN_ID), {
+      baseDir: home,
+      label: 'Pi extension dir',
+    });
+  } else if (!cliOk) {
+    const errMsg = cliError || 'Pi extensions directory not found and CLI install did not succeed';
+    return {
+      id: 'pi',
+      harness: HARNESS_DISPLAY_LABELS.pi,
+      detected: true,
+      ok: false,
+      error: errMsg,
+      binary: piBin || piDir,
+      action: `error: ${errMsg}`,
+    };
+  }
+  return {
+    id: 'pi',
+    harness: HARNESS_DISPLAY_LABELS.pi,
+    detected: true,
+    ok: true,
+    binary: piBin || piDir,
+    action: `synced pi-extension -> v${version}`,
+  };
+}
 
+function syncOpenCode(bins, home, version, opts) {
   const ocBin = bins.opencode || bins.kilo;
   const xdgConfig = (opts.env && opts.env.XDG_CONFIG_HOME) || path.join(home, '.config');
   const ocRoot = path.join(xdgConfig, 'opencode');
   const ocDir = path.join(ocRoot, 'plugins');
-  if (ocBin || fs.existsSync(ocRoot)) {
-    if (opts.dryRun) {
-      results.push({
-        harness: 'OpenCode / Kilo Code',
-        detected: true,
-        binary: ocBin || ocDir,
-        action: `would sync ${PLUGIN_ID}.mjs -> v${version}`,
-      });
-    } else {
-      fs.mkdirSync(ocDir, { recursive: true });
-      fs.copyFileSync(
-        path.join(ROOT, '.opencode', 'plugins', `${PLUGIN_ID}.mjs`),
-        path.join(ocDir, `${PLUGIN_ID}.mjs`)
-      );
-      results.push({
-        harness: 'OpenCode / Kilo Code',
-        detected: true,
-        binary: ocBin || ocDir,
-        action: `synced ${PLUGIN_ID}.mjs -> v${version}`,
-      });
-    }
-  } else {
-    results.push({
-      harness: 'OpenCode / Kilo Code',
+  if (!ocBin && !fs.existsSync(ocRoot)) {
+    return {
+      id: 'opencode',
+      harness: HARNESS_DISPLAY_LABELS.opencode,
       detected: false,
       action: 'skipped (not installed)',
-    });
+    };
   }
-
-  return results;
+  if (opts.dryRun) {
+    return {
+      id: 'opencode',
+      harness: HARNESS_DISPLAY_LABELS.opencode,
+      detected: true,
+      binary: ocBin || ocDir,
+      action: `would sync ${PLUGIN_ID}.mjs -> v${version}`,
+    };
+  }
+  const destFile = path.join(ocDir, `${PLUGIN_ID}.mjs`);
+  assertNoSymlinksInAncestors(destFile, xdgConfig);
+  assertNotSymlinkIfExists(ocRoot, 'OpenCode config dir');
+  assertNotSymlinkIfExists(ocDir, 'OpenCode plugins dir');
+  copyFileSafe(
+    path.join(ROOT, '.opencode', 'plugins', `${PLUGIN_ID}.mjs`),
+    destFile,
+    {
+      mode: 0o644,
+      baseDir: xdgConfig,
+      srcBaseDir: ROOT,
+      label: 'OpenCode plugin',
+    }
+  );
+  return {
+    id: 'opencode',
+    harness: HARNESS_DISPLAY_LABELS.opencode,
+    detected: true,
+    ok: true,
+    binary: ocBin || ocDir,
+    action: `synced ${PLUGIN_ID}.mjs -> v${version}`,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1092,23 +1545,29 @@ function validatePersonaManifest(manifestPath = path.join(ROOT, 'crew-persona.js
   return res.descriptor;
 }
 
-function assertNotSymlinkIfExists(targetPath, label) {
-  let st;
+function appendLineSafe(filePath, line, options = {}) {
+  const resolved = path.resolve(filePath);
+  assertNoSymlinksInAncestors(resolved, options.baseDir);
+  assertNotSymlinkIfExists(resolved, options.label || 'log file');
+  const openFlags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_APPEND |
+    (fs.constants.O_NOFOLLOW || 0);
+  const data = Buffer.from(String(line), 'utf8');
+  let fd;
   try {
-    st = fs.lstatSync(targetPath);
-  } catch {
-    return null;
+    fd = fs.openSync(resolved, openFlags, options.mode !== undefined ? options.mode : 0o600);
+    let offset = 0;
+    while (offset < data.length) {
+      offset += fs.writeSync(fd, data, offset, data.length - offset);
+    }
+    fs.fsyncSync(fd);
+  } finally {
+    if (fd !== undefined) {
+      fs.closeSync(fd);
+    }
   }
-  if (st.isSymbolicLink()) {
-    throw new Error(`Anti-hijack violation: ${label} must not be a symlink.`);
-  }
-  return st;
-}
-
-function writeFileAtomic(filePath, content) {
-  const tmpFile = `${filePath}.${process.pid}.${Date.now()}-${++atomicRegistryNonce}.tmp`;
-  fs.writeFileSync(tmpFile, content, { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmpFile, filePath);
 }
 
 function registerPersonaPresence(options = {}) {
@@ -1155,6 +1614,7 @@ function registerPersonaPresence(options = {}) {
     };
   }
 
+  assertNoSymlinksInAncestors(personaFile, crewDir);
   assertNotSymlinkIfExists(crewDir, 'CREW_CONFIG_DIR');
   assertNotSymlinkIfExists(registryDir, 'registry directory');
   assertNotSymlinkIfExists(personasDir, 'registry/personas directory');
@@ -1163,9 +1623,21 @@ function registerPersonaPresence(options = {}) {
   assertNotSymlinkIfExists(personaFile, `registry/personas/${descriptor.id}.json`);
   assertNotSymlinkIfExists(presenceFile, 'registry/presence.jsonl');
 
-  const descriptorPayload = JSON.stringify(descriptor, null, 2) + '\n';
-  writeFileAtomic(personaFile, descriptorPayload);
-  fs.appendFileSync(presenceFile, presenceLine, { encoding: 'utf8', mode: 0o600 });
+  // Strip repo-only installerTargets before writing drop-in JSON so Rust
+  // #[serde(deny_unknown_fields)] in registry_discovery.rs accepts it cleanly.
+  const dropInDescriptor = { ...descriptor };
+  delete dropInDescriptor.installerTargets;
+  const descriptorPayload = JSON.stringify(dropInDescriptor, null, 2) + '\n';
+  writeFileAtomicSafe(personaFile, descriptorPayload, {
+    mode: 0o600,
+    baseDir: crewDir,
+    label: `registry/personas/${descriptor.id}.json`,
+  });
+  appendLineSafe(presenceFile, presenceLine, {
+    mode: 0o600,
+    baseDir: crewDir,
+    label: 'registry/presence.jsonl',
+  });
 
   return {
     registered: true,
@@ -1178,6 +1650,72 @@ function registerPersonaPresence(options = {}) {
   };
 }
 
+function parseHarnessArgValue(rawValue, flagName = '--harness') {
+  if (rawValue === undefined || rawValue === null) {
+    throw new Error(
+      `Invalid ${flagName}: expected one or more harness IDs (${ALLOWED_HARNESSES.join(', ')})`
+    );
+  }
+  const str = String(rawValue);
+  if (str.trim() === '') {
+    throw new Error(
+      `Invalid ${flagName}: value must not be empty; allowed harnesses: ${ALLOWED_HARNESSES.join(', ')}`
+    );
+  }
+  const parsed = [];
+  const seen = new Set();
+  for (const part of str.split(',')) {
+    const token = part.trim().toLowerCase();
+    if (!token) {
+      throw new Error(
+        `Invalid ${flagName}: empty harness entry in ${JSON.stringify(str)}; allowed harnesses: ${ALLOWED_HARNESSES.join(', ')}`
+      );
+    }
+    if (!ALLOWED_HARNESS_SET.has(token)) {
+      throw new Error(
+        `Invalid ${flagName}: unknown harness ${JSON.stringify(token)}; allowed harnesses: ${ALLOWED_HARNESSES.join(', ')}`
+      );
+    }
+    if (!seen.has(token)) {
+      seen.add(token);
+      parsed.push(token);
+    }
+  }
+  if (parsed.length === 0) {
+    throw new Error(
+      `Invalid ${flagName}: expected at least one harness (${ALLOWED_HARNESSES.join(', ')})`
+    );
+  }
+  return parsed;
+}
+
+function normalizeHarnessSelection(rawHarnesses, flagName = '--harness') {
+  if (rawHarnesses === undefined || rawHarnesses === null) {
+    return null;
+  }
+  const inputs = Array.isArray(rawHarnesses)
+    ? rawHarnesses
+    : typeof rawHarnesses === 'string'
+      ? [rawHarnesses]
+      : null;
+  if (!inputs || inputs.length === 0) {
+    throw new Error(
+      `Invalid ${flagName}: expected one or more harness IDs (${ALLOWED_HARNESSES.join(', ')})`
+    );
+  }
+  const selected = [];
+  const seen = new Set();
+  for (const entry of inputs) {
+    for (const id of parseHarnessArgValue(entry, flagName)) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        selected.push(id);
+      }
+    }
+  }
+  return selected;
+}
+
 function parseCliArgs(argv = []) {
   const opts = {
     dryRun: false,
@@ -1187,6 +1725,17 @@ function parseCliArgs(argv = []) {
     sloptimizeMode: undefined,
     graphNavigationMode: undefined,
     antigravityMode: undefined,
+    harnesses: null,
+  };
+  let selectedHarnesses = null;
+  const addHarnesses = (rawValue, flagName) => {
+    const parsed = parseHarnessArgValue(rawValue, flagName);
+    if (!selectedHarnesses) selectedHarnesses = [];
+    for (const id of parsed) {
+      if (!selectedHarnesses.includes(id)) {
+        selectedHarnesses.push(id);
+      }
+    }
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -1195,7 +1744,25 @@ function parseCliArgs(argv = []) {
     else if (arg === '--json') opts.json = true;
     else if (arg === '--help' || arg === '-h') opts.help = true;
     else if (arg === '--no-pull') opts.pullRemote = false;
-    else if (arg === '--sloptimize') opts.sloptimizeMode = 'enabled';
+    else if (arg === '--harness' || arg === '--harnesses') {
+      if (i + 1 >= argv.length) {
+        throw new Error(
+          `Invalid ${arg}: missing value; allowed harnesses: ${ALLOWED_HARNESSES.join(', ')}`
+        );
+      }
+      const nextVal = argv[i + 1];
+      if (typeof nextVal !== 'string' || nextVal.startsWith('-')) {
+        throw new Error(
+          `Invalid ${arg}: missing value before ${JSON.stringify(String(nextVal))}; allowed harnesses: ${ALLOWED_HARNESSES.join(', ')}`
+        );
+      }
+      i += 1;
+      addHarnesses(nextVal, arg);
+    } else if (arg.startsWith('--harness=') || arg.startsWith('--harnesses=')) {
+      const eqIdx = arg.indexOf('=');
+      const flagName = arg.slice(0, eqIdx);
+      addHarnesses(arg.slice(eqIdx + 1), flagName);
+    } else if (arg === '--sloptimize') opts.sloptimizeMode = 'enabled';
     else if (arg === '--no-sloptimize') opts.sloptimizeMode = 'disabled';
     else if (arg.startsWith('--sloptimize=')) {
       opts.sloptimizeMode = normalizeExplicitFlagMode(
@@ -1226,6 +1793,7 @@ function parseCliArgs(argv = []) {
     }
   }
 
+  opts.harnesses = selectedHarnesses;
   return opts;
 }
 
@@ -1234,6 +1802,8 @@ function formatHelpText() {
     'Usage: node scripts/install-all.js [options]',
     '',
     'Options:',
+    '  --harness <id[,id...]>            Target only specific harness(es), comma-separated or repeatable',
+    `                                    (${ALLOWED_HARNESSES.join(', ')}; alias: --harnesses)`,
     '  --dry-run                         Plan sync without writing files or running harness CLIs',
     '  --json                            Emit machine-readable JSON sync report',
     '  --no-pull                         Skip remote pull (accepted for Crew installer parity)',
@@ -1251,9 +1821,23 @@ function formatHelpText() {
   ].join('\n');
 }
 
+function makeNotSelectedResult(id) {
+  return {
+    id,
+    harness: HARNESS_DISPLAY_LABELS[id] || id,
+    detected: false,
+    selected: false,
+    action: 'skipped (not selected)',
+  };
+}
+
 function syncAllHarnesses(options = {}) {
   const env = options.env || process.env;
   const dryRun = Boolean(options.dryRun);
+  const selectedHarnesses = normalizeHarnessSelection(options.harnesses, '--harness');
+  const selectedSet = selectedHarnesses ? new Set(selectedHarnesses) : null;
+  const isSelected = (id) => !selectedSet || selectedSet.has(id);
+
   const home = getHomeDir(env);
   const version = readCurrentVersion();
   const commitSha = getLatestCommitSha(env);
@@ -1283,29 +1867,85 @@ function syncAllHarnesses(options = {}) {
 
   const registry = registerPersonaPresence({ env: effectiveEnv, dryRun });
 
-  const bins = {
-    claude: findBinaryOnPath('claude', effectiveEnv),
-    codex: findBinaryOnPath('codex', effectiveEnv),
-    copilot: findBinaryOnPath('copilot', effectiveEnv),
-    grok: findBinaryOnPath('grok', effectiveEnv),
-    agy: findBinaryOnPath('agy', effectiveEnv),
-    gemini: findBinaryOnPath('gemini', effectiveEnv),
-    pi: findBinaryOnPath('pi', effectiveEnv),
-    omp: findBinaryOnPath('omp', effectiveEnv),
-    opencode: findBinaryOnPath('opencode', effectiveEnv),
-    kilo: findBinaryOnPath('kilo', effectiveEnv),
+  const opts = { env: effectiveEnv, dryRun, antigravityMode };
+  const runHarness = (id, fn) => {
+    if (!isSelected(id)) return makeNotSelectedResult(id);
+    try {
+      const res = fn();
+      const ok = res.ok !== false;
+      return {
+        ...res,
+        id: res.id || id,
+        harness: res.harness || HARNESS_DISPLAY_LABELS[id] || id,
+        selected: true,
+        ok,
+      };
+    } catch (err) {
+      const message = err && err.message ? err.message : String(err);
+      return {
+        id,
+        harness: HARNESS_DISPLAY_LABELS[id] || id,
+        detected: true,
+        selected: true,
+        ok: false,
+        error: message,
+        action: `error: ${message}`,
+      };
+    }
   };
 
-  const opts = { env: effectiveEnv, dryRun, antigravityMode };
   const results = [
-    syncClaudeCode(bins.claude, home, version, commitSha, opts),
-    syncCodex(bins.codex, home, version, opts),
-    syncGrok(bins.grok, home, version, commitSha, opts),
-    syncAntigravity(bins.agy, home, version, opts),
-    syncGeminiCli(bins.gemini, home, version, opts),
-    syncCopilotCli(bins.copilot, home, version, opts),
-    ...syncPiAndOpenCode(bins, home, version, opts),
-    syncCursorHarness({ rootDir: ROOT, pluginId: 'userchamp', version, env: effectiveEnv, home, dryRun, syncItems: SYNC_ITEMS }),
+    runHarness('claude', () =>
+      syncClaudeCode(findBinaryOnPath('claude', effectiveEnv), home, version, commitSha, opts)
+    ),
+    runHarness('codex', () =>
+      syncCodex(findBinaryOnPath('codex', effectiveEnv), home, version, opts)
+    ),
+    runHarness('grok', () =>
+      syncGrok(findBinaryOnPath('grok', effectiveEnv), home, version, commitSha, opts)
+    ),
+    runHarness('antigravity', () =>
+      syncAntigravity(findBinaryOnPath('agy', effectiveEnv), home, version, opts)
+    ),
+    runHarness('gemini', () =>
+      syncGeminiCli(findBinaryOnPath('gemini', effectiveEnv), home, version, opts)
+    ),
+    runHarness('copilot', () =>
+      syncCopilotCli(findBinaryOnPath('copilot', effectiveEnv), home, version, opts)
+    ),
+    runHarness('pi', () =>
+      syncPi(
+        {
+          pi: findBinaryOnPath('pi', effectiveEnv),
+          omp: findBinaryOnPath('omp', effectiveEnv),
+        },
+        home,
+        version,
+        opts
+      )
+    ),
+    runHarness('opencode', () =>
+      syncOpenCode(
+        {
+          opencode: findBinaryOnPath('opencode', effectiveEnv),
+          kilo: findBinaryOnPath('kilo', effectiveEnv),
+        },
+        home,
+        version,
+        opts
+      )
+    ),
+    runHarness('cursor', () =>
+      syncCursorHarness({
+        rootDir: ROOT,
+        pluginId: 'userchamp',
+        version,
+        env: effectiveEnv,
+        home,
+        dryRun,
+        syncItems: SYNC_ITEMS,
+      })
+    ),
   ];
 
   return {
@@ -1314,6 +1954,7 @@ function syncAllHarnesses(options = {}) {
     version,
     platform: `${process.platform} (${os.arch()})`,
     dryRun,
+    selectedHarnesses: selectedHarnesses ? [...selectedHarnesses] : null,
     antigravityMode,
     tooling,
     registry,
@@ -1327,11 +1968,15 @@ function formatSyncReport(report) {
     '─'.repeat(90),
   ];
   for (const r of report.results) {
-    const icon = r.detected ? '✓' : '○';
-    const name = r.harness.padEnd(22, ' ');
+    const icon = r.ok === false ? '✗' : r.detected ? '✓' : '○';
+    const label = r.harness || HARNESS_DISPLAY_LABELS[r.id] || r.id || 'unknown';
+    const name = label.padEnd(22, ' ');
     lines.push(`  ${icon} ${name} : ${r.action}`);
   }
   lines.push('─'.repeat(90));
+  if (Array.isArray(report.selectedHarnesses) && report.selectedHarnesses.length > 0) {
+    lines.push(`  Target harnesses : ${report.selectedHarnesses.join(', ')}`);
+  }
   if (report.antigravityMode) {
     lines.push(`  Antigravity mode : ${report.antigravityMode}`);
   }
@@ -1341,9 +1986,13 @@ function formatSyncReport(report) {
   if (report.registry) {
     lines.push(`  Persona registry : ${report.registry.action}`);
   }
-  const updatedCount = report.results.filter((r) => r.detected).length;
+  const eligible = report.results.filter((r) => r.selected !== false);
+  const updatedCount = eligible.filter((r) => r.detected && r.ok !== false).length;
+  const failedCount = eligible.filter((r) => r.ok === false).length;
   lines.push(
-    `  Harnesses synced : ${updatedCount} / ${report.results.length} compatible AI agent harnesses detected`
+    Array.isArray(report.selectedHarnesses) && report.selectedHarnesses.length > 0
+      ? `  Harnesses synced : ${updatedCount} / ${eligible.length} selected AI agent harness(es) detected${failedCount > 0 ? ` (${failedCount} failed)` : ''}`
+      : `  Harnesses synced : ${updatedCount} / ${report.results.length} compatible AI agent harnesses detected${failedCount > 0 ? ` (${failedCount} failed)` : ''}`
   );
   return lines.join('\n');
 }
@@ -1362,16 +2011,26 @@ if (require.main === module) {
     process.exit(0);
   }
 
-  const report = syncAllHarnesses({
-    dryRun: cliOpts.dryRun,
-    sloptimizeMode: cliOpts.sloptimizeMode,
-    graphNavigationMode: cliOpts.graphNavigationMode,
-    antigravityMode: cliOpts.antigravityMode,
-  });
+  let report;
+  try {
+    report = syncAllHarnesses({
+      dryRun: cliOpts.dryRun,
+      sloptimizeMode: cliOpts.sloptimizeMode,
+      graphNavigationMode: cliOpts.graphNavigationMode,
+      antigravityMode: cliOpts.antigravityMode,
+      harnesses: cliOpts.harnesses,
+    });
+  } catch (err) {
+    process.stderr.write(`Error: ${err && err.message ? err.message : String(err)}\n`);
+    process.exit(1);
+  }
   if (cliOpts.json) {
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   } else {
     process.stdout.write(formatSyncReport(report) + '\n');
+  }
+  if (Array.isArray(report.results) && report.results.some((r) => r.ok === false)) {
+    process.exitCode = 1;
   }
 }
 
@@ -1382,6 +2041,9 @@ module.exports = {
   REPO_URL,
   REPO_GIT_URL,
   SYNC_ITEMS,
+  CANONICAL_HARNESSES,
+  ALLOWED_HARNESSES,
+  HARNESS_DISPLAY_LABELS,
   SAFE_PLUGIN_ID_RE,
   assertSafePluginId,
   findBinaryOnPath,
@@ -1389,10 +2051,13 @@ module.exports = {
   buildSafeSpawnSpec,
   scrubChildEnv,
   runCliSafe,
+  copyTreeFiltered,
   mergeGrokEnabledPluginsToml,
   getCrewConfigDir,
   validatePersonaManifest,
   registerPersonaPresence,
+  parseHarnessArgValue,
+  normalizeHarnessSelection,
   parseCliArgs,
   formatHelpText,
   normalizeToolingMode,

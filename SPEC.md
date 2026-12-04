@@ -2,9 +2,9 @@
 
 ## 1. Goal & Scope
 
-Build **`UserChamp`** (`openasocket/UserChamp`), a 100% standalone, zero-dependency (Node `>=18`), 8-harness AI agent plugin starring **`Rescue Ray / Rae`** (*Rescue Ray* ↔ *Rescue Rae*), the **Ship & Run — Customer Success & Support** specialist of the **13-Persona Universal Crew Universe**.
+Build **`UserChamp`** (`openasocket/UserChamp`), a 100% standalone, zero-dependency (Node `>=18`), 9-harness AI agent plugin starring **`Rescue Ray / Rae`** (*Rescue Ray* ↔ *Rescue Rae*), the **Ship & Run — Customer Success & Support** specialist of the **13-Persona Universal Crew Universe**.
 
-`UserChamp` operates directly on the live **external-human trust boundary** across **Claude Code**, **OpenAI Codex**, **GitHub Copilot CLI**, **Grok CLI**, **Antigravity CLI**, **Gemini CLI**, **Pi / Oh My Pi**, and **OpenCode / Kilo Code**. It pairs empathetic, jargon-free human support with verified code/log reproduction, living Help Center documentation, early churn-risk detection, closed-loop intake into `.rainmaker-inbox.jsonl`, `PropellerHead` post-mortem routing, **Crew Spark (`✦`)** automation, and the unified **`$CREW_CONFIG_DIR` (`~/.config/crew`) 3-Tier Memory** standard.
+`UserChamp` operates directly on the live **external-human trust boundary** across **Claude Code**, **OpenAI Codex**, **GitHub Copilot CLI**, **Grok CLI**, **Antigravity CLI & IDE**, **Gemini CLI**, **Pi / Oh My Pi**, **OpenCode / Kilo Code**, and **Cursor**. It pairs empathetic, jargon-free human support with verified code/log reproduction, living Help Center documentation, early churn-risk detection, closed-loop intake into `.rainmaker-inbox.jsonl`, `PropellerHead` post-mortem routing, **Crew Spark (`✦`)** automation, and the unified **`$CREW_CONFIG_DIR` (`~/.config/crew`) 3-Tier Memory** standard.
 
 Visual identity follows the **Dual Adaptive** theme posture (**Warm Hospitality Light** default / **Night-Shift Dark**) with **Didot `C✦` / `Crew✦`** house typography harmony and dedicated alter-ego emblems for both **Rescue Ray** and **Rescue Rae**.
 
@@ -16,23 +16,29 @@ Visual identity follows the **Dual Adaptive** theme posture (**Warm Hospitality 
 UserChamp/
 ├── AGENTS.md                        # <= 110 line core UserChamp ruleset (exact parity with skills/userchamp/SKILL.md body)
 ├── README.md                        # Product documentation, adaptive brand header, 3 gates, trust ladder, wire examples, install guide
+├── INSTALL.md                       # Cross-platform 9-harness installation guide, CLI flags, Crew Registry & environment variables
 ├── SPEC.md                          # This engineering specification
 ├── CREW_PROTOCOL.md                 # 13-persona Crew wire protocol, single-owner store, trust boundary & unified 3-Tier Memory spec
 ├── LICENSE                          # Standard MIT license (UserChamp contributors, 2026)
-├── package.json                     # Zero-dependency Node >=18 package ("name": "userchamp", "version": "0.1.5")
+├── package.json                     # Zero-dependency Node >=18 package with strict npm pack "files" allowlist
+├── crew-persona.json                # Self-describing Crew persona manifest & 9-harness installerTargets contract
 ├── favicon.ico                      # Root multi-resolution favicon
-├── plugin.json                      # Root plugin manifest (skills: "./skills", NO hooks key)
+├── plugin.json                      # Root plugin manifest (skills: "./skills", agents: "./agents", NO hooks key)
 ├── gemini-extension.json            # Gemini CLI extension manifest (contextFileName: "AGENTS.md")
 ├── .claude-plugin/
 │   ├── plugin.json                  # Claude Code plugin manifest (hooks: ["./hooks/claude-hooks.json"])
 │   └── marketplace.json             # Claude Code marketplace descriptor (openasocket/UserChamp)
 ├── .codex-plugin/
-│   └── plugin.json                  # OpenAI Codex plugin manifest (skills: "./skills/", hooks: "./hooks/claude-hooks.json")
+│   └── plugin.json                  # OpenAI Codex plugin manifest (skills: "./skills/", NO dead hooks key)
+├── .cursor-plugin/
+│   ├── plugin.json                  # Cursor plugin manifest (rules, skills, agents, hooks: "./hooks/cursor-hooks.json")
+│   └── marketplace.json             # Cursor marketplace descriptor (source: "./")
 ├── .github/
 │   ├── copilot-instructions.md      # GitHub Copilot instructions referencing AGENTS.md, gates, trust ladder & $CREW_CONFIG_DIR
-│   └── plugin/plugin.json           # GitHub Copilot CLI plugin manifest (skills: "./skills", NO hooks key)
+│   ├── plugin/plugin.json           # GitHub Copilot CLI plugin manifest (skills: "./skills", NO hooks key)
+│   └── workflows/ci.yml             # Read-only cross-OS (Ubuntu/macOS/Windows) Node 18/20/22 CI workflow
 ├── .grok-plugin/
-│   └── marketplace.json             # Grok CLI marketplace manifest (source: "./skills")
+│   └── marketplace.json             # Grok CLI marketplace manifest (source: "./")
 ├── .opencode/
 │   └── plugins/userchamp.mjs        # OpenCode & Kilo Code ESM plugin adapter
 ├── .crew/
@@ -40,19 +46,38 @@ UserChamp/
 ├── pi-extension/
 │   ├── package.json                 # { "type": "module" }
 │   └── index.js                     # Pi & Oh My Pi TUI status strip, /userchamp (/ray, /rae) commands & hook injection
+├── rules/
+│   └── userchamp.mdc                # Cursor always-apply MDC rule surface referencing AGENTS.md & 3 Gates
 ├── agents/
 │   ├── userchamp.md                 # Native subagent (@userchamp — full Rescue Ray / Rae)
 │   └── userchamp-triage.md          # Read-only Frontline Triage & Repro Verifier subagent
 ├── skills/
-│   ├── plugin.json                  # Skills directory manifest (skills: "./", NO hooks key)
-│   ├── userchamp/SKILL.md           # Core ruleset, 4 framing questions, 5-rung ladder & 3 Gates (AGENTS.md parity <= 110 lines)
-│   ├── userchamp-triage/SKILL.md    # Branch 1: Inbound trust wrapping, repro verification, trust ladder & crisis pushback
-│   ├── userchamp-kb/SKILL.md        # Branch 2: Living Help Center, FAQ & onboarding docs maintenance
-│   ├── userchamp-churn/SKILL.md     # Branch 3: Repeat-pain clustering, churn early warning, inbox intake & PropellerHead handoff
-│   ├── userchamp-ticket/SKILL.md    # Canonical [USERCHAMP-TICKET], [CREW-PUSHBACK] & [CREW-SYNC] wire envelope emitter
-│   └── userchamp-memory/SKILL.md    # Unified $CREW_CONFIG_DIR 3-Tier Memory inspector (inspect|pin|edit|forget|reset)
+│   ├── userchamp/
+│   │   ├── SKILL.md                 # Core ruleset, 4 framing questions, 5-rung ladder & 3 Gates (AGENTS.md parity <= 110 lines)
+│   │   └── agents/openai.yaml       # Codex policy (allow_implicit_invocation: false)
+│   ├── userchamp-triage/
+│   │   ├── SKILL.md                 # Branch 1: Inbound trust wrapping, repro verification, trust ladder & crisis pushback
+│   │   └── agents/openai.yaml       # Codex policy (allow_implicit_invocation: false)
+│   ├── userchamp-kb/
+│   │   ├── SKILL.md                 # Branch 2: Living Help Center, FAQ & onboarding docs maintenance
+│   │   └── agents/openai.yaml       # Codex policy (allow_implicit_invocation: false)
+│   ├── userchamp-churn/
+│   │   ├── SKILL.md                 # Branch 3: Repeat-pain clustering, churn early warning, inbox intake & PropellerHead handoff
+│   │   └── agents/openai.yaml       # Codex policy (allow_implicit_invocation: false)
+│   ├── userchamp-ticket/
+│   │   ├── SKILL.md                 # Canonical [USERCHAMP-TICKET], [CREW-PUSHBACK] & [CREW-SYNC] wire envelope emitter
+│   │   └── agents/openai.yaml       # Codex policy (allow_implicit_invocation: false)
+│   └── userchamp-memory/
+│       ├── SKILL.md                 # Unified $CREW_CONFIG_DIR 3-Tier Memory inspector (inspect|pin|edit|forget|reset)
+│       └── agents/openai.yaml       # Codex policy (allow_implicit_invocation: false)
+├── lib/
+│   └── fs-safe.js                   # Shared fail-closed filesystem, symlink-safe copy/write & atomic persistence helpers
 ├── hooks/
 │   ├── claude-hooks.json            # SessionStart, SubagentStart, UserPromptSubmit, PreToolUse (no hooks/hooks.json)
+│   ├── cursor-hooks.json            # Cursor hook declarations routed via hooks/cursor-adapter.js
+│   ├── cursor-adapter.js            # Cursor JSON stdin/stdout bridge into session-start, subagent-start, prompt & guard hooks
+│   ├── activation.js                # Fresh-install hook activation gate & state persistence
+│   ├── tooling.js                   # SlopTimize (`st`) and RustyGraphify graph-navigation runtime policy & hints
 │   ├── lib.js                       # Levels, personas (ray|rae), $CREW_CONFIG_DIR paths, session state, guard stats, rules loader
 │   ├── ensemble.js                  # Exact 13-persona CREW_PIPELINE_ORDER, leader election & domain-routed footer adaptation
 │   ├── store.js                     # .userchamp.json store, trust boundary, Luhn PCI/CUI/PHI scanner, 3 wire envelopes, <4096B inbox
@@ -62,8 +87,11 @@ UserChamp/
 │   ├── session-start.js             # Injects ruleset + <=800-tok store digest + <=2000-tok top-K memories + Crew Spark status
 │   └── subagent-start.js            # Propagates ruleset, trust step, breaker, compartment, compact digest & memories to workers
 ├── scripts/
+│   ├── antigravity-mode.js          # Reversible Antigravity 1x skills vs 4x agents switcher & fenced ~/.gemini/GEMINI.md sync
 │   ├── build-assets.js              # Pure-Node zero-dependency SVG/PNG/ICO brand generator (Warm Hospitality Light / Night-Shift Dark)
-│   └── install-all.js               # Hermetic 1-command cross-platform 8-harness installer (--dry-run, shell:false, cache pruning)
+│   ├── codex-config.js              # Safe Codex config.toml migration via `codex app-server` (no regex TOML corruption)
+│   ├── cursor-sync.js               # Cursor plugin, rules, skills, agents & idempotent ~/.cursor/hooks.json merger
+│   └── install-all.js               # Hermetic 1-command cross-platform 9-harness installer (--harness, --dry-run, shell:false, pruning)
 ├── assets/
 │   ├── favicon.ico                  # Mirror of root multi-resolution favicon
 │   ├── logo{,-dark,-ray,-ray-dark,-rae,-rae-dark}.{svg,png}
@@ -76,9 +104,16 @@ UserChamp/
 │       ├── icon-{ray,rae}-1024.png
 │       └── favicon-{ray,rae}.ico
 └── test/
-    ├── memory.test.js               # Unified $CREW_CONFIG_DIR 3-Tier Memory, Compartment Wall, Anti-Poisoning & GRPO tests
+    ├── activation.test.js           # Fresh-install activation gate tests
+    ├── antigravity-mode.test.js     # Reversible Antigravity 1x skills vs 4x agents & GEMINI.md fencing tests
+    ├── cursor.test.js               # Cursor manifest, rule, adapter & hooks.json idempotent merge tests
+    ├── graph-navigation.test.js     # SlopTimize & RustyGraphify tooling policy and runtime hint tests
+    ├── hardening-hooks.test.js      # Hardening regression suite for hooks & trust-boundary filesystem safety
+    ├── hardening-installer.test.js  # Hardening regression suite for lib/fs-safe.js & installer symlink/atomic guards
     ├── hooks.test.js                # Ensemble, store, trust boundary, wire envelopes, guard, prompt, hooks & install-all tests
-    └── portable.test.js             # 8-harness manifest parity, AGENTS.md === SKILL.md, vendored asset magic bytes & path hygiene
+    ├── installer-targets.test.js    # Selective --harness targeting & crew-persona.json installerTargets tests
+    ├── memory.test.js               # Unified $CREW_CONFIG_DIR 3-Tier Memory, Compartment Wall, Anti-Poisoning & GRPO tests
+    └── portable.test.js             # 9-harness manifest parity, AGENTS.md === SKILL.md, vendored asset magic bytes & path hygiene
 ```
 
 ---
@@ -161,10 +196,11 @@ const CREW_PIPELINE_ORDER = [
 
 ---
 
-## 7. Hermetic 8-Harness Portability (`scripts/install-all.js`)
+## 7. Hermetic 9-Harness Portability (`scripts/install-all.js`)
 
-- Zero external dependencies; auto-discovers and syncs **Claude Code**, **OpenAI Codex**, **GitHub Copilot CLI**, **Grok CLI**, **Antigravity CLI**, **Gemini CLI**, **Pi / Oh My Pi**, and **OpenCode / Kilo Code**.
-- Supports `--dry-run` and `--json`, scrubs child env vars (`NODE_OPTIONS`, `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `GIT_SSH_COMMAND`), runs all subprocesses with `shell: false`, resolves npm `.cmd` shims safely to contained `.js`/`.cjs`/`.mjs` entrypoints, validates Grok plugin IDs against `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`, and prunes superseded cached versions in Claude Code, Codex, and Grok.
+- Zero external dependencies; auto-discovers and syncs **Claude Code**, **OpenAI Codex**, **GitHub Copilot CLI**, **Grok CLI**, **Antigravity CLI & IDE**, **Gemini CLI**, **Pi / Oh My Pi**, **OpenCode / Kilo Code**, and **Cursor** (see [`INSTALL.md`](INSTALL.md)).
+- Supports selective targeting (`--harness <id[,id...]>` / `--harnesses`), `--dry-run`, `--json`, `--no-pull`, `--antigravity-mode=<skills|agents>` (`scripts/antigravity-mode.js`), `--sloptimize`, and `--graph-nav`.
+- Uses shared fail-closed filesystem guards (`lib/fs-safe.js`), scrubs child env vars (`NODE_OPTIONS`, `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `GIT_SSH_COMMAND`), runs all subprocesses with `shell: false`, resolves npm `.cmd` shims safely to contained `.js`/`.cjs`/`.mjs` entrypoints, migrates Codex TOML via `scripts/codex-config.js`, idempotently merges `~/.cursor/hooks.json` via `scripts/cursor-sync.js`, validates Grok plugin IDs against `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`, registers UserChamp into `$CREW_CONFIG_DIR/registry/personas/userchamp.json` (stripping repo-only `installerTargets`) + `< 4096B` LF-only `presence.jsonl`, and prunes superseded cached versions in Claude Code, Codex, and Grok.
 
 ---
 
@@ -172,6 +208,6 @@ const CREW_PIPELINE_ORDER = [
 
 1. `npm test` runs `node --test test/*.test.js` with zero external dependencies and 100% pass rate (zero skipped tests or warnings).
 2. `AGENTS.md` and `skills/userchamp/SKILL.md` body after YAML frontmatter are byte-for-byte identical and `<= 110` lines.
-3. Exact shared `package.json` description matches across all 8 harness manifests and `README.md`; `hooks/hooks.json` does not exist; `plugin.json`, `skills/plugin.json`, and `.github/plugin/plugin.json` have no `hooks` key.
-4. All vendored visual assets (`assets/` and `favicon.ico`) for both **Rescue Ray** and **Rescue Rae** across light/dark themes exist with valid PNG (`89 50 4E 47`), ICO (`00 00 01 00`), and `<svg` signatures.
+3. Exact shared `package.json` description matches across all 9 harness manifests and `README.md`; `hooks/hooks.json` and stray `skills/plugin.json` do not exist; `plugin.json`, `.codex-plugin/plugin.json`, and `.github/plugin/plugin.json` have no `hooks` key; `.grok-plugin/marketplace.json` uses `"source": "./"`; `crew-persona.json` lists all 9 harnesses in `installerTargets.harnesses`.
+4. All vendored visual assets (`assets/` and `favicon.ico`) for both **Rescue Ray** and **Rescue Rae** across light/dark themes exist with valid PNG (`89 50 4E 47`), ICO (`00 00 01 00`), and `<svg` signatures; `npm pack --dry-run` honors the tight `package.json` `"files"` allowlist (excluding raw PNGs, `test/`, `.maestro/`, and `.crew/flashmob/`).
 5. Zero absolute local filesystem paths or forbidden internal hook tokens appear in any tracked documentation, skill, subagent, or example config.

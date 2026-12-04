@@ -29,10 +29,10 @@
   <circle cx="259.0" cy="61.0" r="2.2" fill="#0D9488"/>
   <circle cx="281.2" cy="90.0" r="2.2" fill="#D97706"/>
   <circle cx="295.2" cy="123.8" r="2.2" fill="#0D9488"/>
-  <text font-family="Didot, 'Bodoni 72', 'Playfair Display', Georgia, serif" font-size="15" font-weight="700" letter-spacing="3" fill="#1C1917">
+  <text font-family="Didot, &apos;Bodoni 72&apos;, &apos;Playfair Display&apos;, Georgia, serif" font-size="15" font-weight="700" letter-spacing="3" fill="#1C1917">
     <textPath href="#uc-seal-top" startOffset="50%" text-anchor="middle">USERCHAMP · CREW✦ · R✦</textPath>
   </text>
-  <text font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="9.5" font-weight="700" letter-spacing="1.4" fill="#57534E">
+  <text font-family="&apos;Inter&apos;, -apple-system, BlinkMacSystemFont, &apos;Segoe UI&apos;, Roboto, &apos;Helvetica Neue&apos;, Arial, sans-serif" font-size="9.5" font-weight="700" letter-spacing="1.4" fill="#57534E">
     <textPath href="#uc-seal-bot" startOffset="50%" text-anchor="middle">RESCUE RAY · REPRO-VERIFIED · CLOSED-LOOP</textPath>
   </text>
   <g>

@@ -7,7 +7,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createHash } = require('crypto');
+const { createHash, randomBytes } = require('crypto');
 const {
   CORE_UNIVERSAL_PRIORITIES,
   CORE_UNIVERSAL_IDS,
@@ -33,8 +33,75 @@ const DEFAULT_LEVEL = 'full';
 const PERSONAS = ['ray', 'rae'];
 const DEFAULT_PERSONA = 'ray';
 const MAX_INPUT = 4 * 1024 * 1024;
+const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 
-let atomicNonce = 0;
+function readRegularFileBounded(filePath, maxBytes = DEFAULT_MAX_FILE_BYTES) {
+  if (!filePath || typeof filePath !== 'string') {
+    const err = new Error('Invalid file path');
+    err.code = 'EINVAL';
+    throw err;
+  }
+  const limit =
+    Number.isFinite(maxBytes) && maxBytes >= 0 ? Math.floor(maxBytes) : DEFAULT_MAX_FILE_BYTES;
+  const lst = fs.lstatSync(filePath);
+  if (lst.isSymbolicLink()) {
+    const err = new Error(`Refusing to read symlink: ${filePath}`);
+    err.code = 'ELOOP';
+    throw err;
+  }
+  if (!lst.isFile()) {
+    const err = new Error(`Refusing to read non-regular file: ${filePath}`);
+    err.code = 'EINVAL';
+    throw err;
+  }
+  if (lst.size > limit) {
+    const err = new Error(`File exceeds ${limit} bytes: ${filePath}`);
+    err.code = 'EFBIG';
+    throw err;
+  }
+
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, openFlags);
+    const fst = fs.fstatSync(fd);
+    if (!fst.isFile()) {
+      const err = new Error(`Refusing to read non-regular file: ${filePath}`);
+      err.code = 'EINVAL';
+      throw err;
+    }
+    if (fst.size > limit) {
+      const err = new Error(`File exceeds ${limit} bytes: ${filePath}`);
+      err.code = 'EFBIG';
+      throw err;
+    }
+    const chunks = [];
+    let total = 0;
+    const chunkSize = Math.min(64 * 1024, Math.max(1, limit + 1));
+    const buf = Buffer.allocUnsafe(chunkSize);
+    while (true) {
+      const toRead = Math.min(buf.length, limit + 1 - total);
+      const bytesRead = fs.readSync(fd, buf, 0, toRead, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > limit) {
+        const err = new Error(`File exceeds ${limit} bytes: ${filePath}`);
+        err.code = 'EFBIG';
+        throw err;
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total).toString('utf8');
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error
+      }
+    }
+  }
+}
 
 function normalizeLevel(value) {
   const v = String(value || '').trim().toLowerCase();
@@ -78,9 +145,9 @@ function telemetryDir(env = process.env) {
 
 function readUserchampConfig(env = process.env) {
   try {
-    return JSON.parse(
-      fs.readFileSync(path.join(configBase(env), 'userchamp', 'config.json'), 'utf8')
-    );
+    const raw = readRegularFileBounded(path.join(configBase(env), 'userchamp', 'config.json'));
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch {
     return {};
   }
@@ -114,18 +181,85 @@ function statePath(sessionId, env = process.env) {
   return path.join(stateDir(env), key);
 }
 
+function assertDirNotSymlinkIfExists(dirPath) {
+  let st = null;
+  try {
+    st = fs.lstatSync(dirPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    const err = new Error(`Refusing symlink or non-directory parent dir: ${dirPath}`);
+    err.code = 'ELOOP';
+    throw err;
+  }
+  return st;
+}
+
 function writeAtomic(filePath, content) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  const tmpFile = `${filePath}.${process.pid}.${Date.now()}-${++atomicNonce}.tmp`;
-  fs.writeFileSync(tmpFile, content, { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmpFile, filePath);
+  const dir = path.dirname(filePath);
+  assertDirNotSymlinkIfExists(dir);
+
+  let existingStat = null;
+  try {
+    existingStat = fs.lstatSync(filePath);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
+  }
+  if (existingStat && existingStat.isSymbolicLink()) {
+    const err = new Error(`Refusing atomic write to symlink target: ${filePath}`);
+    err.code = 'ELOOP';
+    throw err;
+  }
+
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  assertDirNotSymlinkIfExists(dir);
+  const tmpFile = `${filePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  const openFlags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_EXCL |
+    (fs.constants.O_NOFOLLOW || 0);
+  let fd = null;
+  let createdTmp = false;
+  try {
+    fd = fs.openSync(tmpFile, openFlags, 0o600);
+    createdTmp = true;
+    const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+    let written = 0;
+    while (written < buf.length) {
+      written += fs.writeSync(fd, buf, written, buf.length - written);
+    }
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmpFile, filePath);
+  } catch (err) {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error
+      }
+      fd = null;
+    }
+    if (createdTmp) {
+      try {
+        fs.unlinkSync(tmpFile);
+      } catch {
+        // Ignore cleanup error
+      }
+    }
+    throw err;
+  }
 }
 
 function readLevel(sessionId, env = process.env) {
   const file = statePath(sessionId, env);
   if (file) {
     try {
-      const value = normalizeLevel(fs.readFileSync(file, 'utf8'));
+      const value = normalizeLevel(readRegularFileBounded(file, 4096));
       if (value) return value;
     } catch {
       // No session state yet
@@ -157,7 +291,7 @@ function recordGuardBlock(sessionId, kind, cwd = process.cwd(), env = process.en
     const file = guardStatsPath(env);
     let data = { total: 0, sessions: {}, projects: {} };
     try {
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const parsed = JSON.parse(readRegularFileBounded(file));
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         data = parsed;
       }
@@ -167,8 +301,12 @@ function recordGuardBlock(sessionId, kind, cwd = process.cwd(), env = process.en
     data.total = (Number(data.total) || 0) + 1;
     const sid = String(sessionId || 'default');
     const proj = path.basename(path.resolve(cwd || process.cwd())) || 'default';
-    if (!data.sessions || typeof data.sessions !== 'object') data.sessions = {};
-    if (!data.projects || typeof data.projects !== 'object') data.projects = {};
+    if (!data.sessions || typeof data.sessions !== 'object' || Array.isArray(data.sessions)) {
+      data.sessions = {};
+    }
+    if (!data.projects || typeof data.projects !== 'object' || Array.isArray(data.projects)) {
+      data.projects = {};
+    }
     data.sessions[sid] = (Number(data.sessions[sid]) || 0) + 1;
     if (!data.projects[proj]) data.projects[proj] = { blocks: 0, byKind: {} };
     if (!data.projects[proj].byKind || typeof data.projects[proj].byKind !== 'object') {
@@ -185,7 +323,7 @@ function recordGuardBlock(sessionId, kind, cwd = process.cwd(), env = process.en
 
 function readGuardStats(env = process.env) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(guardStatsPath(env), 'utf8'));
+    const parsed = JSON.parse(readRegularFileBounded(guardStatsPath(env)));
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return parsed;
     }
@@ -216,7 +354,8 @@ function readInput(timeoutMs = 1000) {
       cleanup();
       const raw = Buffer.concat(chunks, totalBytes).toString('utf8').replace(/^\uFEFF/, '');
       try {
-        resolve(JSON.parse(raw || '{}'));
+        const parsed = JSON.parse(raw || '{}');
+        resolve(parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {});
       } catch {
         resolve({});
       }
@@ -303,6 +442,8 @@ module.exports = {
   crewConfigDir,
   claudeDir,
   telemetryDir,
+  readRegularFileBounded,
+  readUserchampConfig,
   defaultLevel,
   defaultPersona,
   stateDir,

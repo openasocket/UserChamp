@@ -349,3 +349,296 @@ test('Exact switch-hint in hooks/lib.js, exact shared description pitch across p
     assert.equal(match, null, `Local filesystem path leak "${match && match[0]}" detected in ${rel}`);
   }
 });
+
+const VALID_XML_ENTITY_RE = /^&(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/;
+const XML_NAME_RE = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
+
+function assertValidEntities(text, contextLabel) {
+  let idx = text.indexOf('&');
+  while (idx !== -1) {
+    const slice = text.slice(idx);
+    if (!VALID_XML_ENTITY_RE.test(slice)) {
+      throw new Error(`Unescaped "&" in ${contextLabel}: ${JSON.stringify(slice.slice(0, 24))}`);
+    }
+    idx = text.indexOf('&', idx + 1);
+  }
+}
+
+function assertWellFormedSvgXml(xml, label) {
+  if (typeof xml !== 'string' || xml.length === 0) {
+    throw new Error(`${label}: SVG content must be a non-empty string`);
+  }
+  if (xml.includes('\r')) {
+    throw new Error(`${label}: SVG must be LF-only (found CR)`);
+  }
+  if (/<script\b/i.test(xml)) {
+    throw new Error(`${label}: forbidden <script> element detected`);
+  }
+
+  const stack = [];
+  let rootName = null;
+  let rootClosed = false;
+  let i = 0;
+  const len = xml.length;
+
+  while (i < len) {
+    const ch = xml[i];
+    if (ch === '<') {
+      // XML comment: <!-- ... -->
+      if (xml.startsWith('<!--', i)) {
+        const end = xml.indexOf('-->', i + 4);
+        if (end === -1) {
+          throw new Error(`${label}: unclosed XML comment starting at offset ${i}`);
+        }
+        const body = xml.slice(i + 4, end);
+        if (body.includes('--')) {
+          throw new Error(`${label}: illegal "--" inside XML comment`);
+        }
+        if (body.endsWith('-')) {
+          throw new Error(`${label}: illegal trailing "-" in XML comment`);
+        }
+        i = end + 3;
+        continue;
+      }
+
+      // Optional XML processing instruction (e.g. <?xml ...?>)
+      if (xml.startsWith('<?', i)) {
+        const end = xml.indexOf('?>', i + 2);
+        if (end === -1) {
+          throw new Error(`${label}: unclosed processing instruction at offset ${i}`);
+        }
+        i = end + 2;
+        continue;
+      }
+
+      // Reject stray <! declarations / CDATA / malformed tags
+      if (xml[i + 1] === '!') {
+        throw new Error(`${label}: unexpected XML declaration/directive at offset ${i}`);
+      }
+
+      // Closing tag: </name>
+      if (xml[i + 1] === '/') {
+        const closeEnd = xml.indexOf('>', i + 2);
+        if (closeEnd === -1) {
+          throw new Error(`${label}: unclosed closing tag at offset ${i}`);
+        }
+        const tagName = xml.slice(i + 2, closeEnd).trim();
+        if (!XML_NAME_RE.test(tagName)) {
+          throw new Error(`${label}: invalid closing tag name "${tagName}"`);
+        }
+        if (stack.length === 0) {
+          throw new Error(`${label}: unexpected closing tag </${tagName}> with empty stack`);
+        }
+        const expected = stack.pop();
+        if (expected !== tagName) {
+          throw new Error(`${label}: mismatched closing tag </${tagName}> (expected </${expected}>)`);
+        }
+        if (stack.length === 0) {
+          rootClosed = true;
+        }
+        i = closeEnd + 1;
+        continue;
+      }
+
+      // Opening or self-closing tag
+      if (rootClosed) {
+        throw new Error(`${label}: multiple root elements detected at offset ${i}`);
+      }
+      let j = i + 1;
+      while (j < len && !/[\s/>]/.test(xml[j])) j++;
+      const tagName = xml.slice(i + 1, j);
+      if (!XML_NAME_RE.test(tagName)) {
+        throw new Error(`${label}: raw "<" or invalid tag name at offset ${i}: ${JSON.stringify(xml.slice(i, i + 20))}`);
+      }
+      if (tagName.toLowerCase() === 'script') {
+        throw new Error(`${label}: forbidden <script> element`);
+      }
+
+      // Parse attributes
+      const seenAttrs = new Set();
+      let selfClosing = false;
+      while (j < len) {
+        while (j < len && /\s/.test(xml[j])) j++;
+        if (j >= len) {
+          throw new Error(`${label}: unclosed start tag <${tagName}>`);
+        }
+        if (xml[j] === '>') {
+          j++;
+          break;
+        }
+        if (xml[j] === '/' && xml[j + 1] === '>') {
+          selfClosing = true;
+          j += 2;
+          break;
+        }
+        const attrStart = j;
+        while (j < len && !/[\s=/>]/.test(xml[j])) j++;
+        const attrName = xml.slice(attrStart, j);
+        if (!XML_NAME_RE.test(attrName)) {
+          throw new Error(`${label}: invalid attribute name "${attrName}" on <${tagName}>`);
+        }
+        if (/^on[a-z]+$/i.test(attrName)) {
+          throw new Error(`${label}: forbidden inline event handler attribute "${attrName}" on <${tagName}>`);
+        }
+        if (seenAttrs.has(attrName)) {
+          throw new Error(`${label}: duplicate attribute "${attrName}" on <${tagName}>`);
+        }
+        seenAttrs.add(attrName);
+
+        while (j < len && /\s/.test(xml[j])) j++;
+        if (xml[j] !== '=') {
+          throw new Error(`${label}: attribute "${attrName}" on <${tagName}> missing "="`);
+        }
+        j++;
+        while (j < len && /\s/.test(xml[j])) j++;
+        const quote = xml[j];
+        if (quote !== '"' && quote !== "'") {
+          throw new Error(`${label}: attribute "${attrName}" on <${tagName}> must be quoted`);
+        }
+        j++;
+        const valStart = j;
+        while (j < len && xml[j] !== quote) {
+          if (xml[j] === '<') {
+            throw new Error(`${label}: raw "<" forbidden inside attribute "${attrName}" on <${tagName}>`);
+          }
+          j++;
+        }
+        if (j >= len) {
+          throw new Error(`${label}: unclosed quote for attribute "${attrName}" on <${tagName}>`);
+        }
+        const attrValue = xml.slice(valStart, j);
+        assertValidEntities(attrValue, `${label} <${tagName} ${attrName}=...>`);
+        if (/^\s*javascript:/i.test(attrValue)) {
+          throw new Error(`${label}: forbidden javascript: URI in attribute "${attrName}"`);
+        }
+        j++; // consume closing quote
+      }
+
+      if (rootName === null) {
+        rootName = tagName;
+        if (rootName !== 'svg') {
+          throw new Error(`${label}: root element must be <svg>, got <${rootName}>`);
+        }
+        if (!seenAttrs.has('xmlns') || !seenAttrs.has('viewBox')) {
+          throw new Error(`${label}: root <svg> must declare xmlns and viewBox attributes`);
+        }
+      }
+
+      if (!selfClosing) {
+        stack.push(tagName);
+      } else if (stack.length === 0) {
+        rootClosed = true;
+      }
+      i = j;
+    } else {
+      // Text node until next '<'
+      const nextTag = xml.indexOf('<', i);
+      const end = nextTag === -1 ? len : nextTag;
+      const text = xml.slice(i, end);
+      if (text.includes('-->')) {
+        throw new Error(`${label}: stray "-->" outside XML comment`);
+      }
+      if (text.includes(']]>')) {
+        throw new Error(`${label}: illegal "]]>" in text node`);
+      }
+      if (stack.length === 0 && text.trim().length > 0) {
+        throw new Error(`${label}: unexpected non-whitespace text outside root <svg>: ${JSON.stringify(text.trim())}`);
+      }
+      assertValidEntities(text, `${label} text node`);
+      i = end;
+    }
+  }
+
+  if (stack.length !== 0) {
+    throw new Error(`${label}: unclosed XML tag(s): ${stack.join(', ')}`);
+  }
+  if (rootName !== 'svg' || !rootClosed) {
+    throw new Error(`${label}: missing balanced root <svg>...</svg>`);
+  }
+}
+
+test('All 18 assets/*.svg files are well-formed XML, free of unescaped entities/XSS/double-escaping, carry cross-platform font fallbacks, and build-assets XML guards work', () => {
+  const {
+    THEMES,
+    VARIANTS,
+    FONT_SANS,
+    FONT_MONO,
+    escapeXml,
+    sanitizeXmlComment,
+    buildLogoSvg,
+    buildBadgeSvg,
+    buildSealSvg,
+  } = require('../scripts/build-assets.js');
+
+  // 1. Direct unit checks on escapeXml and sanitizeXmlComment
+  assert.equal(escapeXml(`a & b < c > d "e" 'f'`), 'a &amp; b &lt; c &gt; d &quot;e&quot; &apos;f&apos;');
+  assert.equal(escapeXml(null), '');
+  assert.equal(escapeXml(undefined), '');
+  assert.equal(escapeXml(42), '42');
+  assert.equal(escapeXml('CREW✦ · Rescue Ray & Rae'), 'CREW✦ · Rescue Ray &amp; Rae');
+
+  assert.equal(sanitizeXmlComment('UserChamp SVG asset - generated cleanly'), 'UserChamp SVG asset - generated cleanly');
+  assert.equal(sanitizeXmlComment(''), '');
+  assert.throws(() => sanitizeXmlComment('bad -- comment'), /--/);
+  assert.throws(() => sanitizeXmlComment('-->'), /--/);
+  assert.throws(() => sanitizeXmlComment('trailing-'), /trailing "-"/);
+  assert.throws(() => sanitizeXmlComment('-'), /trailing "-"/);
+
+  // Verify Linux/Windows font fallbacks in shared font stacks
+  assert.match(FONT_SANS, /Roboto,\s*'Helvetica Neue',\s*Arial,\s*sans-serif/);
+  assert.match(FONT_MONO, /'SFMono-Regular',\s*Consolas,\s*'Liberation Mono',\s*Menlo,\s*monospace/);
+
+  // 2. Verify XML validator rejects malformed / unsafe SVG inputs
+  assert.throws(() => assertWellFormedSvgXml('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text>A & B</text></svg>', 'raw-amp'), /Unescaped "&"/);
+  assert.throws(() => assertWellFormedSvgXml('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><!-- bad -- comment --></svg>', 'bad-comment'), /illegal "--"/);
+  assert.throws(() => assertWellFormedSvgXml('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><!-- unclosed</svg>', 'unclosed-comment'), /unclosed XML comment/);
+  assert.throws(() => assertWellFormedSvgXml('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><!-- trailing---></svg>', 'trailing-dash-comment'), /trailing "-"/);
+  assert.throws(() => assertWellFormedSvgXml('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><script>alert(1)</script></svg>', 'script-tag'), /<script>/);
+  assert.throws(() => assertWellFormedSvgXml('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect onclick="alert(1)"/></svg>', 'event-handler'), /event handler/);
+  assert.throws(() => assertWellFormedSvgXml('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" aria-label="1 < 2"></svg>', 'raw-lt-attr'), /raw "<"/);
+  assert.throws(() => assertWellFormedSvgXml('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text>1 < 2</text></svg>', 'raw-lt-text'), /raw "<"/);
+  assert.throws(() => assertWellFormedSvgXml('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><g></svg>', 'unbalanced'), /mismatched closing tag/);
+
+  // 3. Adversarial input check on all 3 SVG builders
+  const hostileTheme = { ...THEMES.light, name: 'Warm & <Hostile> "Light" \'Mode\'' };
+  const hostileVariant = {
+    ...VARIANTS[1],
+    label: 'Ray & <Rae> "Support"',
+    shortLabel: 'RAY & <RAE>',
+    subtitle: 'Triage & Repro <v2> "Safe" \'Mode\'',
+    monogram: 'R&✦',
+  };
+  for (const [name, svg] of [
+    ['buildLogoSvg(hostile)', buildLogoSvg(hostileTheme, hostileVariant)],
+    ['buildBadgeSvg(hostile)', buildBadgeSvg(hostileTheme, hostileVariant)],
+    ['buildSealSvg(hostile)', buildSealSvg(hostileTheme, hostileVariant)],
+  ]) {
+    assertWellFormedSvgXml(svg, name);
+    assert.equal(svg.includes('&amp;amp;'), false, `${name} must not double-escape ampersands`);
+  }
+
+  // 4. Validate EVERY assets/*.svg file on disk
+  const svgFiles = fs
+    .readdirSync(path.join(ROOT, 'assets'))
+    .filter((name) => name.endsWith('.svg'))
+    .sort();
+  assert.equal(svgFiles.length, 18, `Expected exactly 18 assets/*.svg files, found ${svgFiles.length}`);
+
+  for (const filename of svgFiles) {
+    const rel = `assets/${filename}`;
+    const svg = readText(rel);
+    assertWellFormedSvgXml(svg, rel);
+    assert.equal(svg.includes('&amp;amp;'), false, `${rel} must not contain double-escaped &amp;amp;`);
+    assert.match(svg, /Roboto,\s*&apos;Helvetica Neue&apos;,\s*Arial,\s*sans-serif/, `${rel} missing Linux/Windows sans font fallbacks`);
+
+    if (filename.startsWith('logo')) {
+      assert.equal(svg.includes('SHIP &amp; RUN'), true, `${rel} must contain single-escaped "SHIP &amp; RUN"`);
+    }
+    if (filename === 'badge-ray.svg' || filename === 'badge-ray-dark.svg') {
+      assert.equal(svg.includes('Frontline Triage &amp; Repro'), true, `${rel} must contain escaped "&amp;" in subtitle`);
+    }
+    if (filename === 'badge-rae.svg' || filename === 'badge-rae-dark.svg') {
+      assert.equal(svg.includes('Living KB &amp; Churn Shield'), true, `${rel} must contain escaped "&amp;" in subtitle`);
+    }
+  }
+});

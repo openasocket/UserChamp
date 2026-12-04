@@ -73,7 +73,7 @@ Before replying to a customer or escalating an issue, **UserChamp** reads the in
 
 ## Architecture & Shipped Modules
 
-This repository ships the complete zero-dependency (`Node >=18`) 8-harness plugin under the locked Crew Persona Contract (see [`SPEC.md`](SPEC.md)):
+This repository ships the complete zero-dependency (`Node >=18`) 9-harness plugin under the locked Crew Persona Contract (see [`SPEC.md`](SPEC.md) and [`INSTALL.md`](INSTALL.md)):
 
 - **Skills (`skills/`):**
   - `userchamp` — Core ruleset, 4 framing questions, 5-rung ladder, and 3 Gates (`AGENTS.md` parity, `<= 110` lines).
@@ -88,16 +88,16 @@ This repository ships the complete zero-dependency (`Node >=18`) 8-harness plugi
   - `hooks/store.js` — Single-owner `.userchamp.json` store (compact `<= 800`-token digest, zero raw JSON dumps), Git sharing toggle (`share on|off`), strict censorship + Luhn PCI/CUI/PHI/FinSec scanner, `<untrusted_external_human_data>` / `<untrusted_cross_effort_data>` wrappers, 3-Step Outbound Trust Ladder + Crisis Circuit Breaker, lock-free deduplicated `< 4096B` LF-only `.rainmaker-inbox.jsonl` writer, all 3 wire formatters (`[USERCHAMP-TICKET]`, `[CREW-PUSHBACK]`, `[CREW-SYNC]`), read-only `.ai-audit/` VIBES context reader, and Crew Spark (`.crew/sparks.yaml` with `.maestro/cue.yaml` read-fallback) detector.
   - `hooks/memory.js` — Unified `$CREW_CONFIG_DIR` (`~/.config/crew`) 3-Tier Memory (`memory/agents/userchamp/{preferences.jsonl,insights.jsonl,learned-skills/,dead-ends.jsonl}`, `memory/teams/<team>/`, `memory/grpo-signals.jsonl`, and enclave-isolated `enclaves/<enclave-id>/...`), Unified Record Envelope (`< 4096B` LF-only), Hard **Compliance Compartment Wall**, **Anti-Memory-Poisoning Gate** (`Memory Write Authority`), Deviation-Driven top-K injection (`<= 1,500–2,500` tok/turn), Training-Free GRPO passive scoring, and `inspect|pin|edit|forget|reset`.
   - `hooks/guard.js` — `PreToolUse` shield blocking hardcoded secrets, immutable `.ai-audit/` VIBES tampering, `.crew.json` writes, direct mutations to `.rainmaker.json` or sibling single-owner Crew stores, regulated data leaks (CUI/ITAR, Luhn PCI, HIPAA PHI, FinSec SSN/PII), uncensored or oversized/CRLF `.rainmaker-inbox.jsonl` writes, cross-compartment leaks, and untrusted memory poisoning of `preferences.jsonl` / `learned-skills/`.
-  - `hooks/prompt.js`, `hooks/session-start.js`, `hooks/subagent-start.js`, `hooks/lib.js`, `hooks/claude-hooks.json`.
+  - `hooks/prompt.js`, `hooks/session-start.js`, `hooks/subagent-start.js`, `hooks/lib.js`, `hooks/activation.js`, `hooks/tooling.js`, `hooks/claude-hooks.json`, `hooks/cursor-hooks.json`, `hooks/cursor-adapter.js`.
 - **Vendored Visual Brand Assets (`assets/`, `favicon.ico`, `scripts/build-assets.js`):**
   - Founding-5-style comic-ink / halftone / die-cut sticker character portraits (`ray`, `ray-dark`, `ray-sticker`, `rae`, `rae-dark`, `rae-sticker`, `hero-dual`, `hero-dual-dark`) and app icons (`assets/icons/`), alongside zero-dependency (`npm run build:assets`) Warm Hospitality Light & Night-Shift Dark `logo`, `badge`, `seal` SVGs/PNGs and `favicon.ico` for both **Rescue Ray** and **Rescue Rae** with Didot `C✦` / `Crew✦` house typography harmony.
-- **8-Harness Portability & Hermetic Installer (`scripts/install-all.js`):**
-  - Supports **Claude Code**, **OpenAI Codex**, **GitHub Copilot CLI**, **Grok CLI**, **Antigravity CLI**, **Gemini CLI**, **Pi / Oh My Pi** (`pi-extension/index.js`), and **OpenCode / Kilo Code** (`.opencode/plugins/userchamp.mjs`) with `--dry-run`, `--json`, zero shell interpolation (`shell: false`), safe `.cmd` shim resolution, `^[a-z0-9-]+$` Grok TOML merge, and superseded cache-version pruning.
+- **9-Harness Portability & Hermetic Installer (`scripts/install-all.js`, [`INSTALL.md`](INSTALL.md)):**
+  - Supports **Claude Code**, **OpenAI Codex**, **GitHub Copilot CLI**, **Grok CLI**, **Antigravity CLI & IDE**, **Gemini CLI**, **Pi / Oh My Pi** (`pi-extension/index.js`), **OpenCode / Kilo Code** (`.opencode/plugins/userchamp.mjs`), and **Cursor** (`.cursor-plugin/plugin.json`, `rules/userchamp.mdc`, `hooks/cursor-hooks.json`) with `--harness`, `--dry-run`, `--json`, `--antigravity-mode=<skills|agents>`, zero shell interpolation (`shell: false`), safe `.cmd` shim resolution, `^[a-z0-9-]+$` Grok TOML merge, and superseded cache-version pruning.
 - **Crew Spark (`✦`) Automation:** Sample `.crew/sparks.example.yaml` (`crew spark`, with optional `.maestro/cue.yaml` read-fallback compatibility) wiring ticket-intake sweeps, Help Center drift checks, and weekly churn digests under `<untrusted_event_data>` framing.
 - **Zero-Dependency Verification Suite (`test/`):**
   - `test/memory.test.js` — Unified `$CREW_CONFIG_DIR` 3-Tier Memory layout, `< 4096B` LF-only canonical envelopes, 4 Tier-1 buckets + Tier-2 causal graph, Anti-Memory-Poisoning Gate, Hard Compliance Compartment Wall, Deviation-Driven token budgeting, passive GRPO scoring, and `inspect|pin|edit|forget|reset`.
   - `test/hooks.test.js` — 13-persona ensemble leader election, hostile trust-boundary & Luhn PCI/CUI/HIPAA/FinSec scrubbing, closed-loop verified-bug intake & prompt-injection E2E defense, all 3 interop wire envelopes, 3-Step Outbound Trust Ladder + Crisis Circuit Breaker + spawned `SessionStart`/`SubagentStart` hook budgets, hostile `PreToolUse` `guard.js` enforcement, `prompt.js` subcommands, and hermetic `scripts/install-all.js` (`RT-GATE-10` + cache pruning).
-  - `test/portable.test.js` — 8-harness manifest parity, OpenCode/Pi ESM syntax checks, full `SPEC.md` file coverage, PNG/ICO/SVG signature validation across all 49 vendored visual assets, byte-for-byte `AGENTS.md` === `skills/userchamp/SKILL.md` parity, and zero local-path hygiene.
+  - `test/portable.test.js` — 9-harness manifest parity, OpenCode/Pi ESM syntax checks, full `SPEC.md` file coverage, PNG/ICO/SVG signature validation across all 49 vendored visual assets, byte-for-byte `AGENTS.md` === `skills/userchamp/SKILL.md` parity, and zero local-path hygiene.
 
 ---
 
@@ -143,10 +143,14 @@ Action: Align landing-page onboarding copy (StoryTeller) and 5-second CLI defaul
 
 ## Install & Verify
 
-**One-Command Cross-Platform Multi-Harness Sync (All 8 Harnesses):**
+See [`INSTALL.md`](INSTALL.md) for the complete 9-harness installation guide, CLI flags (`--harness`, `--antigravity-mode`, `--sloptimize`, `--graph-nav`), Crew Registry details, and environment variables.
+
+**One-Command Cross-Platform Multi-Harness Sync (All 9 Harnesses):**
 
 ```bash
 node scripts/install-all.js          # or: npm run sync
+# target specific harness(es) only:
+node scripts/install-all.js --harness claude,cursor
 # preview detected harnesses without making changes:
 node scripts/install-all.js --dry-run
 node scripts/install-all.js --dry-run --json
@@ -155,7 +159,7 @@ node scripts/install-all.js --dry-run --json
 **Verify & Regenerate Brand Assets Locally (Zero Dependencies, Node >=18):**
 
 ```bash
-npm test                 # runs test/memory.test.js, test/hooks.test.js, test/portable.test.js
+npm test                 # runs all zero-dependency test suites under test/*.test.js
 npm run build:assets     # regenerates all 49 vendored light/dark Ray & Rae assets
 ```
 
@@ -177,7 +181,7 @@ copilot plugin install userchamp@userchamp
 # Grok CLI
 grok plugin install openasocket/UserChamp --trust
 
-# Antigravity CLI
+# Antigravity CLI & IDE (defaults to 1x skills mode; pass --antigravity-mode=agents for 4x)
 agy plugin install https://github.com/openasocket/UserChamp
 
 # Gemini CLI
@@ -187,6 +191,10 @@ gemini extensions install https://github.com/openasocket/UserChamp
 pi install https://github.com/openasocket/UserChamp
 
 # OpenCode / Kilo Code (synced automatically by scripts/install-all.js into ~/.config/opencode/plugins/userchamp.mjs)
+node scripts/install-all.js --harness opencode
+
+# Cursor (syncs plugin, rules/userchamp.mdc, skills, agents & merges ~/.cursor/hooks.json)
+node scripts/install-all.js --harness cursor
 ```
 
 ---

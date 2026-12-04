@@ -6,7 +6,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { configBase, crewConfigDir, writeAtomic } = require('./lib');
+const { configBase, crewConfigDir, writeAtomic, readRegularFileBounded } = require('./lib');
 
 const VALID_TOOLING_MODES = new Set(['auto', 'enabled', 'disabled']);
 const MAX_PROMPT_BYTES = 64 * 1024;
@@ -45,8 +45,9 @@ function assertNotSymlinkIfExists(targetPath, label) {
   let st;
   try {
     st = fs.lstatSync(targetPath);
-  } catch {
-    return null;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
   }
   if (st.isSymbolicLink()) {
     throw new Error(`Anti-hijack violation: ${label} must not be a symlink.`);
@@ -76,9 +77,8 @@ function resolveVerifiedPromptPath(candidatePath, expectedBasename) {
 
 function readJsonRegularFile(filePath, maxBytes = 256 * 1024) {
   try {
-    const st = fs.lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes) return null;
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const raw = readRegularFileBounded(filePath, maxBytes);
+    const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
@@ -203,9 +203,35 @@ function persistToolingConfig(tooling, options = {}) {
 
   assertNotSymlinkIfExists(configBase(env), 'XDG_CONFIG_HOME');
   assertNotSymlinkIfExists(configDir, 'userchamp config directory');
-  assertNotSymlinkIfExists(configPath, 'userchamp config.json');
+  const existingStat = assertNotSymlinkIfExists(configPath, 'userchamp config.json');
 
-  const existing = readJsonRegularFile(configPath) || {};
+  let existing = {};
+  if (existingStat) {
+    if (!existingStat.isFile()) {
+      throw new Error('Invalid userchamp config.json: target must be a regular file.');
+    }
+    let raw;
+    try {
+      raw = readRegularFileBounded(configPath, 256 * 1024);
+    } catch (err) {
+      const wrapped = new Error(
+        `Invalid userchamp config.json: ${err && err.message ? err.message : 'unreadable file'}`
+      );
+      if (err && err.code) wrapped.code = err.code;
+      throw wrapped;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error('Invalid userchamp config.json: malformed JSON.');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Invalid userchamp config.json: expected a top-level JSON object.');
+    }
+    existing = parsed;
+  }
+
   const next = {
     ...existing,
     toolingIntegration: {
@@ -248,7 +274,10 @@ function findExecutableOnPath(binaryName, env = process.env) {
       try {
         const st = fs.statSync(candidate);
         if (!st.isFile()) continue;
-        if (!isWin && (st.mode & 0o111) === 0) continue;
+        if (!isWin) {
+          if ((st.mode & 0o111) === 0) continue;
+          fs.accessSync(candidate, fs.constants.X_OK);
+        }
         return candidate;
       } catch {
         continue;
@@ -354,7 +383,19 @@ function lazyLoadToolingPrompt(tool, options = {}) {
         content: null,
       };
     }
-    const content = fs.readFileSync(state.sloptimize.promptPath, 'utf8');
+    let content;
+    try {
+      content = readRegularFileBounded(state.sloptimize.promptPath, MAX_PROMPT_BYTES);
+    } catch {
+      return {
+        tool: 'sloptimize',
+        loaded: false,
+        active: true,
+        reason: 'prompt_path_not_configured',
+        path: null,
+        content: null,
+      };
+    }
     return {
       tool: 'sloptimize',
       loaded: true,
@@ -386,7 +427,19 @@ function lazyLoadToolingPrompt(tool, options = {}) {
         content: null,
       };
     }
-    const content = fs.readFileSync(state.graphNavigation.promptPath, 'utf8');
+    let content;
+    try {
+      content = readRegularFileBounded(state.graphNavigation.promptPath, MAX_PROMPT_BYTES);
+    } catch {
+      return {
+        tool: 'graph-navigation',
+        loaded: false,
+        active: true,
+        reason: 'prompt_path_not_configured',
+        path: null,
+        content: null,
+      };
+    }
     return {
       tool: 'graph-navigation',
       loaded: true,
