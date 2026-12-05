@@ -23,9 +23,9 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.7%20%C2%B7%20AGPL--3.0-d97706?style=flat-square&labelColor=1c1917" alt="v0.1.7 · AGPL-3.0-only"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.8%20%C2%B7%20AGPL--3.0-d97706?style=flat-square&labelColor=1c1917" alt="v0.1.8 · AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/harnesses-9%20Harnesses%20%C2%B7%20Zero%20Deps-0d9488?style=flat-square&labelColor=1c1917" alt="9 Harnesses · Zero Deps">
-  <img src="https://img.shields.io/badge/tests-65%20Tests%20%C2%B7%2010%20Suites-0f766e?style=flat-square&labelColor=1c1917" alt="65 Tests · 10 Suites">
+  <img src="https://img.shields.io/badge/tests-66%20Tests%20%C2%B7%2010%20Suites-0f766e?style=flat-square&labelColor=1c1917" alt="66 Tests · 10 Suites">
   <img src="https://img.shields.io/badge/mode-Standalone%20Standby%20%C2%B7%201%C3%97%20Antigravity-b45309?style=flat-square&labelColor=1c1917" alt="Standalone Standby · 1× Antigravity">
   <img src="https://img.shields.io/badge/safety-Trust%20Shield%20%C2%B7%20Crisis%20Breaker-e11d48?style=flat-square&labelColor=1c1917" alt="Trust Shield · Crisis Breaker">
   <img src="https://img.shields.io/badge/memory-3--Tier%20Memory%20%C2%B7%20Enclave%20Wall-7c3aed?style=flat-square&labelColor=1c1917" alt="3-Tier Memory · Enclave Wall">
@@ -263,12 +263,12 @@ Action: Align landing-page onboarding copy (StoryTeller) and 5-second CLI defaul
 Run the complete zero-dependency test suite and asset builder locally (`Node >=18`):
 
 ```bash
-npm test                 # 65 tests across 10 suites under test/*.test.js
+npm test                 # 66 tests across 10 suites under test/*.test.js
 npm run build:assets     # deterministically regenerates the 49 programmatic SVG/PNG/ICO files
 npm pack --dry-run       # verifies tight package.json "files" allowlist
 ```
 
-### Test Suites (`65 Tests · 10 Files`)
+### Test Suites (`66 Tests · 10 Files`)
 
 | Suite | Coverage |
 |---|---|
