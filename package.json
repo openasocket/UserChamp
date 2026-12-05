@@ -46,6 +46,8 @@
     "test": "node --test test/*.test.js",
     "build:assets": "node scripts/build-assets.js",
     "sync": "node scripts/install-all.js",
-    "install:all": "node scripts/install-all.js"
+    "install:all": "node scripts/install-all.js",
+    "check:tools": "node scripts/install-tools.js --check",
+    "install:tools": "node scripts/install-tools.js"
   }
 }
