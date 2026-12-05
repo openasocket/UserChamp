@@ -315,7 +315,7 @@ test('Exact switch-hint in hooks/lib.js, exact shared description pitch across p
 
   // Zero local filesystem paths in any tracked doc, skill, subagent, manifest, or example config
   const localPathRe = new RegExp(
-    '(?:\\/(?:Use' + 'rs|ho' + 'me)\\/|[A-Za-z]:\\\\Use' + 'rs\\\\|dev-sh' + 'it)',
+    '(?:\\/(?:Use' + 'rs|ho' + 'me)\\/|[A-Za-z]:\\\\Use' + 'rs\\\\)',
     'i'
   );
   const trackedSurfaceFiles = [

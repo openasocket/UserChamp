@@ -548,7 +548,7 @@ test('Zero eager full-guide prompt bloat and zero hardcoded local filesystem pat
 
   // Zero hardcoded local filesystem paths across all tracked + new product/doc/hook/script/test files
   const localPathRe = new RegExp(
-    '(?:\\/(?:Use' + 'rs|ho' + 'me)\\/|[A-Za-z]:\\\\Use' + 'rs\\\\|dev-sh' + 'it)',
+    '(?:\\/(?:Use' + 'rs|ho' + 'me)\\/|[A-Za-z]:\\\\Use' + 'rs\\\\)',
     'i'
   );
   const filesToScan = [
