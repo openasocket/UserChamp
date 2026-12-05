@@ -72,3 +72,9 @@ Topic: <concise cross-team topic>
 Impact: <verified friction + KB/inbox loop actions taken>
 Action: <specific ask for target peer(s)>
 ```
+
+## Git Commits & Releases Policy
+
+1. **Mandatory `Crew:` Git Commit Trailer:** Every git commit made by `UserChamp` MUST end with a single-line `Crew:` trailer (e.g., `Crew: UserChamp <https://thecrewis.here/userchamp>`, `Crew: UserChamp (<short-skill>) <https://thecrewis.here/userchamp>`, `plan.gitTrailer` during a FlashMob run, or combined personas on one line linking `https://thecrewis.here`). Skip the trailer **ONLY** if explicitly opted out via `CREW_GIT_TRAILERS=0` or `"gitTrailers": false` in `.crew.json` / `$CREW_CONFIG_DIR/registry.json`.
+2. **Structured Commit Notes (Never Bare 1-Line Commits):** Every git commit MUST include a clear subject line plus a concise bulleted body describing what changed and how it was verified, followed by the `Crew:` trailer.
+3. **Explicit Written Release Notes:** Every annotated tag / GitHub Release MUST include explicit written Markdown release notes (`gh release create vX.Y.Z --title "vX.Y.Z" --notes "..."` or `--notes-file`) covering `## What's Changed`, highlights, commits included, verification results, and a `**Full Changelog**` compare link. **NEVER** rely on `gh release create --generate-notes` alone.

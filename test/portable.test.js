@@ -642,3 +642,28 @@ test('All 18 assets/*.svg files are well-formed XML, free of unescaped entities/
     }
   }
 });
+
+test('Persona, agent, rule, and protocol docs enforce mandatory Crew: git trailer, bulleted commit body, and explicit release notes', () => {
+  const policyFiles = [
+    'AGENTS.md',
+    'skills/userchamp/SKILL.md',
+    'agents/userchamp.md',
+    'rules/userchamp.mdc',
+    '.github/copilot-instructions.md',
+    'CREW_PROTOCOL.md',
+    'SPEC.md',
+  ];
+  for (const rel of policyFiles) {
+    const body = readText(rel);
+    assert.equal(
+      body.includes('Crew: UserChamp <https://thecrewis.here/userchamp>'),
+      true,
+      `${rel} must document mandatory Crew: UserChamp git commit trailer`
+    );
+    assert.equal(body.includes('CREW_GIT_TRAILERS=0'), true, `${rel} must document CREW_GIT_TRAILERS=0 opt-out`);
+    assert.equal(body.includes('"gitTrailers": false'), true, `${rel} must document "gitTrailers": false opt-out`);
+    assert.match(body, /bulleted body/i, `${rel} must require a bulleted commit body`);
+    assert.equal(body.includes('--notes'), true, `${rel} must require explicit --notes / --notes-file release notes`);
+    assert.equal(body.includes('--generate-notes'), true, `${rel} must prohibit bare --generate-notes releases`);
+  }
+});
