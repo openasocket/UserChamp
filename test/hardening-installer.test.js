@@ -508,3 +508,104 @@ test('Class 5 truthful reporting: failing binary on PATH without config dir repo
   assert.equal(claudeRow.ok, false, 'failing CLI with no config dir must report ok: false');
   assert.match(claudeRow.action, /^error:/);
 });
+
+test('lib/fs-safe.js: filterWindowsPathext, getHomeDir, assertPathWithinRoot, and .local/ gitignore', (t) => {
+  const { tmpRoot } = makeSandbox(t, 'userchamp-fs-safe-ext-');
+
+  // filterWindowsPathext: safe allowlist (.exe, .cmd, .bat), deduplication, and fallback
+  assert.deepEqual(
+    fsSafe.filterWindowsPathext('.COM;.EXE;.BAT;.CMD;.VBS;.JS;.PS1;.WSF;.exe'),
+    ['.exe', '.bat', '.cmd']
+  );
+  assert.deepEqual(fsSafe.filterWindowsPathext(' .CMD ; .exe ; .cmd '), ['.cmd', '.exe']);
+  assert.deepEqual(fsSafe.filterWindowsPathext('.vbs;.ps1;.js'), ['.exe', '.cmd', '.bat']);
+  assert.deepEqual(fsSafe.filterWindowsPathext(''), ['.exe', '.cmd', '.bat']);
+  assert.deepEqual(fsSafe.filterWindowsPathext(undefined), ['.exe', '.cmd', '.bat']);
+
+  // getHomeDir: HOME > USERPROFILE > os.homedir(), rejects NUL bytes
+  assert.equal(fsSafe.getHomeDir({ HOME: '/tmp/home-a', USERPROFILE: 'C:\\Users\\b' }), '/tmp/home-a');
+  assert.equal(fsSafe.getHomeDir({ HOME: '   ', USERPROFILE: 'C:\\Users\\b' }), 'C:\\Users\\b');
+  assert.equal(fsSafe.getHomeDir({}), os.homedir());
+  assert.throws(() => fsSafe.getHomeDir({ HOME: '/tmp/evil\0home' }), /Invalid home directory/);
+
+  // assertPathWithinRoot: valid containment
+  const rootDir = path.join(tmpRoot, 'datasets');
+  const nestedDir = path.join(rootDir, 'taxonomy', '1.0.0');
+  fs.mkdirSync(nestedDir, { recursive: true });
+  const okFile = path.join(nestedDir, 'data.json');
+  fs.writeFileSync(okFile, '{}', 'utf8');
+
+  assert.equal(
+    fsSafe.assertPathWithinRoot(rootDir, 'taxonomy/1.0.0/data.json', 'dataset bundle'),
+    path.resolve(okFile)
+  );
+  assert.equal(
+    fsSafe.assertPathWithinRoot(rootDir, okFile, 'dataset bundle'),
+    path.resolve(okFile)
+  );
+  assert.equal(
+    fsSafe.assertPathWithinRoot(rootDir, rootDir, 'dataset root'),
+    path.resolve(rootDir)
+  );
+  // Non-existent file under clean ancestors is allowed (for pre-write validation)
+  assert.equal(
+    fsSafe.assertPathWithinRoot(rootDir, 'taxonomy/2.0.0/new.json', 'new bundle'),
+    path.resolve(rootDir, 'taxonomy/2.0.0/new.json')
+  );
+
+  // assertPathWithinRoot: rejects .. escape, sibling prefix trap, absolute escape, NUL bytes
+  assert.throws(
+    () => fsSafe.assertPathWithinRoot(rootDir, '../outside.json', 'dataset bundle'),
+    /Anti-hijack violation|escapes root/i
+  );
+  assert.throws(
+    () => fsSafe.assertPathWithinRoot(rootDir, path.join(tmpRoot, 'datasets-evil', 'x.json'), 'dataset bundle'),
+    /Anti-hijack violation|escapes root/i
+  );
+  assert.throws(
+    () => fsSafe.assertPathWithinRoot(rootDir, path.join(tmpRoot, 'other.json'), 'dataset bundle'),
+    /Anti-hijack violation|escapes root/i
+  );
+  assert.throws(
+    () => fsSafe.assertPathWithinRoot(rootDir, 'taxonomy/\0bad.json', 'dataset bundle'),
+    /Invalid dataset bundle/
+  );
+  assert.throws(
+    () => fsSafe.assertPathWithinRoot('', 'taxonomy/data.json', 'dataset bundle'),
+    /Invalid root directory/
+  );
+
+  // assertPathWithinRoot: rejects symlinked leaf, symlinked ancestor dir, and symlinked rootDir
+  const outsideDir = path.join(tmpRoot, 'outside');
+  fs.mkdirSync(outsideDir, { recursive: true });
+  const outsideFile = path.join(outsideDir, 'secret.json');
+  fs.writeFileSync(outsideFile, '{"secret":true}', 'utf8');
+
+  const symLeaf = path.join(nestedDir, 'sym-leaf.json');
+  fs.symlinkSync(outsideFile, symLeaf);
+  assert.throws(
+    () => fsSafe.assertPathWithinRoot(rootDir, symLeaf, 'dataset bundle'),
+    /Anti-hijack violation|symlink/i
+  );
+
+  const symAncestor = path.join(rootDir, 'sym-dir');
+  fs.symlinkSync(outsideDir, symAncestor);
+  assert.throws(
+    () => fsSafe.assertPathWithinRoot(rootDir, path.join(symAncestor, 'secret.json'), 'dataset bundle'),
+    /Anti-hijack violation|symlink/i
+  );
+
+  const symRoot = path.join(tmpRoot, 'sym-root');
+  fs.symlinkSync(outsideDir, symRoot);
+  assert.throws(
+    () => fsSafe.assertPathWithinRoot(symRoot, 'secret.json', 'dataset bundle'),
+    /Anti-hijack violation|symlink/i
+  );
+
+  // .gitignore includes .local/
+  const gitignoreLines = fs
+    .readFileSync(path.join(ROOT, '.gitignore'), 'utf8')
+    .split(/\r?\n/)
+    .map((line) => line.trim());
+  assert.ok(gitignoreLines.includes('.local/'), '.gitignore must include .local/');
+});
