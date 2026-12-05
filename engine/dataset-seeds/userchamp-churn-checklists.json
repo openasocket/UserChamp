@@ -1,0 +1,203 @@
+{
+  "schemaVersion": 1,
+  "id": "userchamp-churn-checklists",
+  "version": "1.0.0",
+  "description": "Weighted churn-signal indicators, scoring thresholds, Crisis Circuit Breaker spike rules, and Crew escalation checklists.",
+  "anonymized": true,
+  "piiFree": true,
+  "thresholds": {
+    "maxScore": 100,
+    "severityBands": {
+      "low": {
+        "minScore": 0,
+        "maxScore": 24,
+        "action": "unblock-and-monitor",
+        "emitInbox": false,
+        "inboxKind": null,
+        "trustStepCap": "autonomous_circuit_breaker"
+      },
+      "medium": {
+        "minScore": 25,
+        "maxScore": 49,
+        "action": "patch-kb-and-log-user-pain",
+        "emitInbox": true,
+        "inboxKind": "user-pain",
+        "trustStepCap": "supervised_auto_reply"
+      },
+      "high": {
+        "minScore": 50,
+        "maxScore": 74,
+        "action": "draft-only-and-escalate-churn-risk",
+        "emitInbox": true,
+        "inboxKind": "churn-risk",
+        "trustStepCap": "draft_only"
+      },
+      "critical": {
+        "minScore": 75,
+        "maxScore": 100,
+        "action": "trip-breaker-and-exec-save",
+        "emitInbox": true,
+        "inboxKind": "safe-gate",
+        "trustStepCap": "draft_only"
+      }
+    },
+    "breakerRules": {
+      "reopenRateThreshold": 0.25,
+      "clusterBurstCount": 5,
+      "clusterWindowHours": 24,
+      "p0InstantTrip": true,
+      "negativeSentimentSpikeRatio": 0.4
+    },
+    "inboxConstraints": {
+      "maxLineBytes": 4096,
+      "lineEnding": "LF",
+      "allowedKinds": ["verified-bug", "user-pain", "churn-risk", "safe-gate"],
+      "dedupeBy": ["kind", "clusterKey"]
+    }
+  },
+  "indicators": [
+    {
+      "id": "reopen-spike",
+      "category": "reopen-spikes",
+      "name": "Ticket Reopen Spike",
+      "weight": 25,
+      "severityHint": "high",
+      "inboxKind": "churn-risk",
+      "crewRoute": ["PropellerHead", "RainMaker"],
+      "keywords": ["reopen", "still broken", "happening again", "not fixed", "back again", "second time", "third time"],
+      "signals": ["reopen_count>=2", "cluster_reopen_ratio>=0.25"],
+      "mitigation": "Audit prior reply against code/logs, verify root cause before responding, and flag systemic defect to PropellerHead."
+    },
+    {
+      "id": "billing-lockout",
+      "category": "billing-auth-lockouts",
+      "name": "Billing or Subscription Lockout",
+      "weight": 30,
+      "severityHint": "high",
+      "inboxKind": "churn-risk",
+      "crewRoute": ["RainMaker", "HeadHoncho"],
+      "keywords": ["billing", "charged twice", "invoice", "suspended", "seat locked", "payment failed", "overcharged", "refund"],
+      "signals": ["account_locked", "billing_dispute"],
+      "mitigation": "Hold in Draft-Only, verify account state, unblock access path swiftly, and notify RainMaker and HeadHoncho."
+    },
+    {
+      "id": "auth-lockout",
+      "category": "billing-auth-lockouts",
+      "name": "Authentication or SSO Lockout",
+      "weight": 30,
+      "severityHint": "high",
+      "inboxKind": "verified-bug",
+      "crewRoute": ["PropellerHead", "RainMaker"],
+      "keywords": ["locked out", "cannot sign in", "sso failed", "oauth", "mfa loop", "session expired", "401", "403"],
+      "signals": ["auth_failure_cluster", "team_blocked"],
+      "mitigation": "Reproduce auth failure in logs without exposing tokens, deliver safe recovery steps, and escalate systemic auth bugs."
+    },
+    {
+      "id": "workflow-regression",
+      "category": "workflow-regression",
+      "name": "Core Workflow Regression After Release",
+      "weight": 25,
+      "severityHint": "high",
+      "inboxKind": "verified-bug",
+      "crewRoute": ["PropellerHead", "RainMaker"],
+      "keywords": ["regression", "worked before", "after update", "broke our pipeline", "ci broken", "release broke"],
+      "signals": ["post_release_spike", "repro_verified_regression"],
+      "mitigation": "Correlate with recent commits and read-only .ai-audit deltas, document verified workaround, and escalate to PropellerHead."
+    },
+    {
+      "id": "migration-friction",
+      "category": "migration-friction",
+      "name": "Migration or Onboarding Friction",
+      "weight": 20,
+      "severityHint": "medium",
+      "inboxKind": "user-pain",
+      "crewRoute": ["Hipster", "StoryTeller", "RainMaker"],
+      "keywords": ["migration", "import failed", "export broken", "onboarding", "too complicated", "taking days", "legacy config"],
+      "signals": ["multi_touch_onboarding", "setup_abandonment"],
+      "mitigation": "Unblock with direct concrete steps, update migration KB docs, and log friction pattern for Hipster and RainMaker."
+    },
+    {
+      "id": "competitor-mention",
+      "category": "competitor-mentions",
+      "name": "Competitor Evaluation or Switching Signal",
+      "weight": 20,
+      "severityHint": "high",
+      "inboxKind": "churn-risk",
+      "crewRoute": ["RainMaker", "HeadHoncho"],
+      "keywords": ["switching to", "evaluating alternatives", "competitor", "moving away", "replacing you", "better tool"],
+      "signals": ["explicit_switch_evaluation"],
+      "mitigation": "Respond with grounded candor and verified resolution steps (no false promises), and route retention risk to RainMaker."
+    },
+    {
+      "id": "sla-miss",
+      "category": "sla-misses",
+      "name": "SLA Breach or Repeated Unanswered Follow-Up",
+      "weight": 20,
+      "severityHint": "high",
+      "inboxKind": "churn-risk",
+      "crewRoute": ["HeadHoncho", "RainMaker"],
+      "keywords": ["no response", "waiting days", "sla", "urgent escalation", "nobody replied", "overdue", "still waiting"],
+      "signals": ["first_response_overdue", "unresolved_age_exceeded"],
+      "mitigation": "Prioritize immediate honest human response in Draft-Only, state verified status, and escalate SLA breach to HeadHoncho."
+    },
+    {
+      "id": "cancellation-intent",
+      "category": "cancellation-intent",
+      "name": "Explicit Cancellation or Non-Renewal Intent",
+      "weight": 35,
+      "severityHint": "critical",
+      "inboxKind": "churn-risk",
+      "crewRoute": ["RainMaker", "HeadHoncho"],
+      "keywords": ["cancel", "canceling", "cancellation", "not renewing", "churn", "terminate contract", "close account"],
+      "signals": ["explicit_cancellation_threat"],
+      "mitigation": "Hold in Draft-Only, address technical blocker directly with zero robotic slop, and escalate save plan to RainMaker and HeadHoncho."
+    },
+    {
+      "id": "safety-trust-incident",
+      "category": "safety-crisis",
+      "name": "Security, Data-Loss, or Trust Incident",
+      "weight": 40,
+      "severityHint": "critical",
+      "inboxKind": "safe-gate",
+      "crewRoute": ["PropellerHead", "HeadHoncho"],
+      "keywords": ["breach", "data loss", "leaked", "corrupted", "unauthorized access", "compliance violation"],
+      "signals": ["p0_crisis_trigger"],
+      "mitigation": "Trip Crisis Circuit Breaker immediately, hold all automated replies, emit hard-block pushback, and log P0 safe-gate."
+    },
+    {
+      "id": "kb-repeat-friction",
+      "category": "kb-friction",
+      "name": "Repeated KB Drift or Misleading Docs Ticket",
+      "weight": 15,
+      "severityHint": "medium",
+      "inboxKind": "user-pain",
+      "crewRoute": ["StoryTeller", "Hipster"],
+      "keywords": ["docs outdated", "kb wrong", "followed your guide", "flag does not exist", "broken doc link"],
+      "signals": ["kb_drift_cluster>=3"],
+      "mitigation": "Verify live code behavior, unblock customer directly, patch KB doc, and log recurring drift to StoryTeller."
+    }
+  ],
+  "checklists": {
+    "low": [
+      "Answer warmly and directly with verified steps (no link-dump).",
+      "Clarify FAQ wording if customer misread existing documentation."
+    ],
+    "medium": [
+      "Unblock customer with verified workaround and honest scope.",
+      "Patch affected KB/FAQ doc and verify zero false certification claims.",
+      "Append deduped <4096B LF user-pain record to .rainmaker-inbox.jsonl."
+    ],
+    "high": [
+      "Hold outbound reply in Step 1: Draft-Only for human review.",
+      "Verify technical root cause in code/logs (never guess ETAs).",
+      "Append deduped <4096B LF churn-risk or verified-bug record to .rainmaker-inbox.jsonl.",
+      "Route systemic engineering defects to PropellerHead and retention risk to RainMaker."
+    ],
+    "critical": [
+      "Trip Crisis Circuit Breaker and hold automated outbound replies.",
+      "Emit [CREW-PUSHBACK id=... from=userchamp severity=hard-block] to HeadHoncho and PropellerHead.",
+      "Append P0 safe-gate or churn-risk record (<4096B LF) to .rainmaker-inbox.jsonl.",
+      "Require verified resolution and explicit human sign-off before clearing breaker."
+    ]
+  }
+}

@@ -1,0 +1,230 @@
+{
+  "schemaVersion": 1,
+  "id": "userchamp-support-taxonomy",
+  "version": "1.0.0",
+  "description": "Anonymized UserChamp support categories, severity tiers (P0-P3), outbound trust-ladder mappings, and Crew routing targets.",
+  "anonymized": true,
+  "piiFree": true,
+  "severityTiers": {
+    "P0": {
+      "label": "Crisis / Safety Hard-Block",
+      "description": "Active security breach, credential or PII leak, data loss/corruption, or widespread service outage/spike.",
+      "defaultTrustStep": "draft_only",
+      "breakerAction": "trip_and_hold",
+      "inboxKind": "safe-gate",
+      "pushbackSeverity": "hard-block",
+      "escalationTargets": ["PropellerHead", "HeadHoncho"]
+    },
+    "P1": {
+      "label": "Critical Customer Blocker",
+      "description": "Authentication or billing lockout, reproducible core workflow failure, or enterprise SLA breach.",
+      "defaultTrustStep": "draft_only",
+      "breakerAction": "monitor_spike",
+      "inboxKind": "verified-bug",
+      "pushbackSeverity": "critical",
+      "escalationTargets": ["PropellerHead", "RainMaker"]
+    },
+    "P2": {
+      "label": "Degraded Workflow / UX Friction",
+      "description": "Reproducible bug with workaround, KB-vs-code drift, migration friction, or recurring onboarding pain.",
+      "defaultTrustStep": "supervised_auto_reply",
+      "breakerAction": "none",
+      "inboxKind": "user-pain",
+      "pushbackSeverity": "strategic",
+      "escalationTargets": ["PropellerHead", "Hipster", "StoryTeller"]
+    },
+    "P3": {
+      "label": "Standard How-To / Enhancement",
+      "description": "Documented FAQ, install/config guidance, or non-blocking feature request.",
+      "defaultTrustStep": "autonomous_circuit_breaker",
+      "breakerAction": "none",
+      "inboxKind": "user-pain",
+      "pushbackSeverity": null,
+      "escalationTargets": ["StoryTeller", "RainMaker"]
+    }
+  },
+  "trustLadder": {
+    "draft_only": {
+      "step": 1,
+      "label": "Step 1: Draft-Only (Default)",
+      "humanReviewRequired": true,
+      "allowedSeverities": ["P0", "P1", "P2", "P3"],
+      "notes": "Default safe posture; mandatory for P0/P1, regulated compartments (cmmc, finsec, hipaa), and open Crisis Breaker."
+    },
+    "supervised_auto_reply": {
+      "step": 2,
+      "label": "Step 2: Supervised Auto-Reply",
+      "humanReviewRequired": false,
+      "allowedSeverities": ["P2", "P3"],
+      "notes": "Permitted for low-risk verified KB answers with spot-check auditing; auto-downgrades to draft_only on safety triggers."
+    },
+    "autonomous_circuit_breaker": {
+      "step": 3,
+      "label": "Step 3: Autonomous w/ Circuit Breaker",
+      "humanReviewRequired": false,
+      "allowedSeverities": ["P3"],
+      "notes": "Restricted to verified safe topics (install-help, faq-quickstart, docs-navigation); trips to draft_only on spikes or crisis."
+    }
+  },
+  "crewRoutes": {
+    "PropellerHead": {
+      "role": "Engineering & Root-Cause Architecture",
+      "handles": ["systemic-bugs", "regressions", "security-remediation", "performance-incidents"],
+      "wireFormat": "[USERCHAMP-TICKET] + [CREW-PUSHBACK]"
+    },
+    "RainMaker": {
+      "role": "Product Strategy & User-Pain Intake",
+      "handles": ["churn-risk", "user-pain", "feature-prioritization", "competitive-retention"],
+      "wireFormat": ".rainmaker-inbox.jsonl (<4096B LF)"
+    },
+    "HeadHoncho": {
+      "role": "Executive Escalation & SLA Governance",
+      "handles": ["p0-crisis", "enterprise-churn", "sla-breaches", "compliance-signoff"],
+      "wireFormat": "[CREW-PUSHBACK severity=hard-block|critical]"
+    },
+    "Hipster": {
+      "role": "UX Ergonomics & Onboarding Design",
+      "handles": ["ux-friction", "onboarding-dropoffs", "migration-ergonomics", "ui-copy-clarity"],
+      "wireFormat": "[CREW-SYNC] + .rainmaker-inbox.jsonl"
+    },
+    "StoryTeller": {
+      "role": "Help Center, KB & Copy-Lock Governance",
+      "handles": ["kb-drift", "faq-patches", "migration-guides", "copy-lock-compliance"],
+      "wireFormat": "KB patch + [CREW-SYNC]"
+    }
+  },
+  "categories": [
+    {
+      "id": "security-breach-or-leak",
+      "name": "Security Breach or Sensitive Data Leak",
+      "severity": "P0",
+      "resolutionStep": 1,
+      "trustStep": "draft_only",
+      "inboxKind": "safe-gate",
+      "crewRoute": ["PropellerHead", "HeadHoncho"],
+      "keywords": ["breach", "leak", "exposed", "credential", "token", "unauthorized", "cve", "exfiltration", "pii", "pci", "hipaa", "cui"],
+      "guidance": "Trip Crisis Circuit Breaker immediately, hold outbound replies, emit hard-block pushback, and log P0 safe-gate."
+    },
+    {
+      "id": "data-loss-or-corruption",
+      "name": "Data Loss or Store Corruption",
+      "severity": "P0",
+      "resolutionStep": 1,
+      "trustStep": "draft_only",
+      "inboxKind": "safe-gate",
+      "crewRoute": ["PropellerHead", "HeadHoncho"],
+      "keywords": ["data loss", "deleted", "corrupted", "missing records", "truncated", "rollback", "backup"],
+      "guidance": "Trip Crisis Circuit Breaker, freeze mutating workflows, preserve forensic logs, and escalate P0 safe-gate."
+    },
+    {
+      "id": "service-outage-or-spike",
+      "name": "Service Outage or Error Spike",
+      "severity": "P0",
+      "resolutionStep": 1,
+      "trustStep": "draft_only",
+      "inboxKind": "safe-gate",
+      "crewRoute": ["PropellerHead", "HeadHoncho"],
+      "keywords": ["outage", "down", "503", "502", "504", "spike", "degraded", "unreachable", "timeout"],
+      "guidance": "Trip Crisis Circuit Breaker on correlated spike, hold auto-replies, verify status in logs, and coordinate incident update."
+    },
+    {
+      "id": "auth-or-billing-lockout",
+      "name": "Authentication or Billing Lockout",
+      "severity": "P1",
+      "resolutionStep": 3,
+      "trustStep": "draft_only",
+      "inboxKind": "churn-risk",
+      "crewRoute": ["PropellerHead", "RainMaker", "HeadHoncho"],
+      "keywords": ["locked out", "cannot login", "sso", "mfa", "401", "403", "billing", "invoice", "suspended", "payment failed"],
+      "guidance": "Verify lockout cause in code/logs without exposing internal tokens, unblock warmly in Draft-Only, and log churn-risk."
+    },
+    {
+      "id": "repro-verified-bug",
+      "name": "Reproducible Product Bug",
+      "severity": "P1",
+      "resolutionStep": 3,
+      "trustStep": "draft_only",
+      "inboxKind": "verified-bug",
+      "crewRoute": ["PropellerHead"],
+      "keywords": ["bug", "crash", "exception", "stack trace", "500", "repro", "fails", "broken", "assertion"],
+      "guidance": "Confirm exact repro in code or logs before replying, offer verified workaround without fake ETAs, and route to PropellerHead."
+    },
+    {
+      "id": "workflow-regression",
+      "name": "Post-Release Workflow Regression",
+      "severity": "P1",
+      "resolutionStep": 3,
+      "trustStep": "draft_only",
+      "inboxKind": "verified-bug",
+      "crewRoute": ["PropellerHead", "RainMaker"],
+      "keywords": ["regression", "worked yesterday", "after upgrade", "broke after update", "new version", "reopen"],
+      "guidance": "Correlate against recent commits and read-only .ai-audit deltas, confirm repro, share rollback/workaround, and route systemic impact."
+    },
+    {
+      "id": "migration-friction",
+      "name": "Upgrade or Platform Migration Friction",
+      "severity": "P2",
+      "resolutionStep": 4,
+      "trustStep": "draft_only",
+      "inboxKind": "user-pain",
+      "crewRoute": ["Hipster", "StoryTeller", "RainMaker"],
+      "keywords": ["migrate", "migration", "import", "export", "upgrade path", "breaking change", "legacy"],
+      "guidance": "Provide concrete step-by-step migration unblock, patch migration FAQ, and log user-pain to RainMaker."
+    },
+    {
+      "id": "ux-friction-or-onboarding",
+      "name": "UX Friction or Onboarding Confusion",
+      "severity": "P2",
+      "resolutionStep": 4,
+      "trustStep": "supervised_auto_reply",
+      "inboxKind": "user-pain",
+      "crewRoute": ["Hipster", "RainMaker"],
+      "keywords": ["confusing", "cannot find", "onboarding", "setup", "ui", "button", "friction", "stuck"],
+      "guidance": "Give clear direct steps without link-dumping, patch onboarding FAQ, and log user-pain for Hipster and RainMaker."
+    },
+    {
+      "id": "kb-drift-or-docs-gap",
+      "name": "KB Drift or Documentation Gap",
+      "severity": "P2",
+      "resolutionStep": 2,
+      "trustStep": "supervised_auto_reply",
+      "inboxKind": "user-pain",
+      "crewRoute": ["StoryTeller", "PropellerHead"],
+      "keywords": ["docs wrong", "outdated", "flag missing", "404", "broken link", "kb", "readme", "mismatch"],
+      "guidance": "Verify actual flag/behavior in source code, answer directly, and update KB/FAQ to eliminate drift."
+    },
+    {
+      "id": "install-and-config-help",
+      "name": "Installation and Configuration Help",
+      "severity": "P3",
+      "resolutionStep": 2,
+      "trustStep": "autonomous_circuit_breaker",
+      "inboxKind": "user-pain",
+      "crewRoute": ["StoryTeller"],
+      "keywords": ["install", "quickstart", "config", "setup", "path", "cli", "how do i", "faq"],
+      "guidance": "Deliver warm direct resolution from verified KB without link dumps; clarify FAQ if phrasing caused confusion."
+    },
+    {
+      "id": "feature-request-or-roadmap",
+      "name": "Feature Request or Roadmap Inquiry",
+      "severity": "P3",
+      "resolutionStep": 5,
+      "trustStep": "supervised_auto_reply",
+      "inboxKind": "user-pain",
+      "crewRoute": ["RainMaker", "Hipster"],
+      "keywords": ["feature request", "roadmap", "would love", "support for", "enhancement", "integration"],
+      "guidance": "Acknowledge use case honestly without promising unverified timelines, suggest current workaround, and log to RainMaker."
+    },
+    {
+      "id": "compliance-and-trust-inquiry",
+      "name": "Compliance, Enclave, or Certification Inquiry",
+      "severity": "P1",
+      "resolutionStep": 5,
+      "trustStep": "draft_only",
+      "inboxKind": "safe-gate",
+      "crewRoute": ["HeadHoncho", "PropellerHead"],
+      "keywords": ["soc2", "iso27001", "hipaa", "cmmc", "finsec", "gdpr", "fedramp", "certification", "audit", "enclave"],
+      "guidance": "Hold in Draft-Only, enforce INV-DC-10 zero false certification claims, and route attestation requests to HeadHoncho."
+    }
+  ]
+}
