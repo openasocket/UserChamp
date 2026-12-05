@@ -2,8 +2,8 @@
 #
 # Primary configuration: copy this file to `.crew/sparks.yaml` and run via `crew spark`.
 # Backwards-compatible fallback: UserChamp also supports optional read-fallback on
-# `.maestro/cue.yaml` and accepts `{{CUE_*}}` variable aliases alongside canonical
-# `{{SPARK_*}}` template variables when operating inside Maestro workspaces.
+# `.crew/cue.yaml` and `.maestro/cue.yaml`, and accepts `{{CUE_*}}` variable aliases
+# alongside canonical `{{SPARK_*}}` template variables when operating inside legacy workspaces.
 #
 # Security & Token Discipline:
 # - Every inbound issue, webhook, or file event is isolated inside `<untrusted_event_data>`

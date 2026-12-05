@@ -20,7 +20,7 @@ UserChamp/
 ├── SPEC.md                          # This engineering specification
 ├── CREW_PROTOCOL.md                 # 13-persona Crew wire protocol, single-owner store, trust boundary & unified 3-Tier Memory spec
 ├── LICENSE                          # Standard MIT license (UserChamp contributors, 2026)
-├── package.json                     # Zero-dependency Node >=18 package with strict npm pack "files" allowlist
+├── package.json                     # Zero-dependency Node >=18 package (`userchamp-sync` bin, `sync`/`install:all`, strict "files" allowlist)
 ├── crew-persona.json                # Self-describing Crew persona manifest & 9-harness installerTargets contract
 ├── favicon.ico                      # Root multi-resolution favicon
 ├── plugin.json                      # Root plugin manifest (skills: "./skills", agents: "./agents", NO hooks key)
@@ -47,7 +47,7 @@ UserChamp/
 │   ├── package.json                 # { "type": "module" }
 │   └── index.js                     # Pi & Oh My Pi TUI status strip, /userchamp (/ray, /rae) commands & hook injection
 ├── rules/
-│   └── userchamp.mdc                # Cursor always-apply MDC rule surface referencing AGENTS.md & 3 Gates
+│   └── userchamp.mdc                # Cursor lazy MDC rule (`alwaysApply: false`) referencing AGENTS.md, skills & 3 Gates
 ├── agents/
 │   ├── userchamp.md                 # Native subagent (@userchamp — full Rescue Ray / Rae)
 │   └── userchamp-triage.md          # Read-only Frontline Triage & Repro Verifier subagent
@@ -76,13 +76,13 @@ UserChamp/
 │   ├── claude-hooks.json            # SessionStart, SubagentStart, UserPromptSubmit, PreToolUse (no hooks/hooks.json)
 │   ├── cursor-hooks.json            # Cursor hook declarations routed via hooks/cursor-adapter.js
 │   ├── cursor-adapter.js            # Cursor JSON stdin/stdout bridge into session-start, subagent-start, prompt & guard hooks
-│   ├── activation.js                # Fresh-install hook activation gate & state persistence
-│   ├── tooling.js                   # SlopTimize (`st`) and RustyGraphify graph-navigation runtime policy & hints
+│   ├── activation.js                # Standalone silent standby, one-shot, explicit enable & /crew activation coordinator
+│   ├── tooling.js                   # SlopTimize (`st`) & RustyGraphify policy (persisted in userchamp/config.json; registry.json read fallback)
 │   ├── lib.js                       # Levels, personas (ray|rae), $CREW_CONFIG_DIR paths, session state, guard stats, rules loader
-│   ├── ensemble.js                  # Exact 13-persona CREW_PIPELINE_ORDER, leader election & domain-routed footer adaptation
+│   ├── ensemble.js                  # Exact 13-persona CREW_PIPELINE_ORDER, §4.5 dynamic registry, leader election & footer adaptation
 │   ├── store.js                     # .userchamp.json store, trust boundary, Luhn PCI/CUI/PHI scanner, 3 wire envelopes, <4096B inbox
 │   ├── memory.js                    # Unified $CREW_CONFIG_DIR 3-Tier Memory, Compartment Wall, Anti-Poisoning Gate, GRPO scoring
-│   ├── guard.js                     # PreToolUse shield: secrets, .ai-audit/ & .crew.json locks, single-owner stores, anti-poisoning
+│   ├── guard.js                     # PreToolUse shield: secrets/EL-04, RT-GATE-01, EL-01 symlinks, Codex apply_patch/Grok/Cursor tools, locks, anti-poisoning
 │   ├── prompt.js                    # UserPromptSubmit: /userchamp, /ray, /rae, /userchamp-memory, trust-step, breaker, kb, share
 │   ├── session-start.js             # Injects ruleset + <=800-tok store digest + <=2000-tok top-K memories + Crew Spark status
 │   └── subagent-start.js            # Propagates ruleset, trust step, breaker, compartment, compact digest & memories to workers
@@ -92,19 +92,23 @@ UserChamp/
 │   ├── codex-config.js              # Safe Codex config.toml migration via `codex app-server` (no regex TOML corruption)
 │   ├── cursor-sync.js               # Cursor plugin, rules, skills, agents & idempotent ~/.cursor/hooks.json merger
 │   └── install-all.js               # Hermetic 1-command cross-platform 9-harness installer (--harness, --dry-run, shell:false, pruning)
-├── assets/
-│   ├── favicon.ico                  # Mirror of root multi-resolution favicon
-│   ├── logo{,-dark,-ray,-ray-dark,-rae,-rae-dark}.{svg,png}
-│   ├── badge{,-dark,-ray,-ray-dark,-rae,-rae-dark}.{svg,png}
-│   ├── seal{,-dark,-ray,-ray-dark,-rae,-rae-dark}.{svg,png}
+├── assets/                          # 59 total visual assets on disk (with root favicon.ico): 49 generated + 10 curated PNGs
+│   ├── favicon.ico                  # Mirror of root multi-resolution favicon (generated)
+│   ├── logo{,-dark,-ray,-ray-dark,-rae,-rae-dark}.{svg,png}   # 512x512 (1x matching PNG & SVG; generated)
+│   ├── badge{,-dark,-ray,-ray-dark,-rae,-rae-dark}.{svg,png}  # 520x44 (1x matching PNG & SVG; generated)
+│   ├── seal{,-dark,-ray,-ray-dark,-rae,-rae-dark}.{svg,png}   # 320x320 (1x matching PNG & SVG; generated)
+│   ├── hero-dual{,-dark}.png        # 1600x760 curated dual character hero banners
+│   ├── ray{,-dark,-sticker}.png     # 1024x1024 curated Rescue Ray portraits & sticker
+│   ├── rae{,-dark,-sticker}.png     # 1024x1024 curated Rescue Rae portraits & sticker
 │   └── icons/
 │       ├── favicon-{16x16,32x32,48x48}.png
-│       ├── apple-touch-icon.png
-│       ├── icon-{192,512,1024}.png
-│       ├── icon-{ray,rae}-1024.png
-│       └── favicon-{ray,rae}.ico
+│       ├── apple-touch-icon.png     # 180x180
+│       ├── icon-{192,512,1024}.png  # generated
+│       ├── icon-{ray,rae}-512.png   # 512x512 curated character icons
+│       ├── icon-{ray,rae}-1024.png  # 1024x1024 generated character icons
+│       └── favicon-{ray,rae}.ico    # [16x16, 32x32, 48x48] generated
 └── test/
-    ├── activation.test.js           # Fresh-install activation gate tests
+    ├── activation.test.js           # Standalone silent standby, one-shot, /userchamp on|off & /crew activation coordinator tests
     ├── antigravity-mode.test.js     # Reversible Antigravity 1x skills vs 4x agents & GEMINI.md fencing tests
     ├── cursor.test.js               # Cursor manifest, rule, adapter & hooks.json idempotent merge tests
     ├── graph-navigation.test.js     # SlopTimize & RustyGraphify tooling policy and runtime hint tests
@@ -147,12 +151,12 @@ const CREW_PIPELINE_ORDER = [
 ## 4. Single-Owner Store (`.userchamp.json`), Immutable Locks & `.rainmaker-inbox.jsonl`
 
 - **Single-Owner Store (`.userchamp.json`):** Owned exclusively by `UserChamp` (`hooks/store.js`). Shared in Git by default (`shared: true`); `/userchamp share off` relocates it to `<configBase>/userchamp/projects/<repo>-<hash>.json` and excludes `.userchamp.json` via `.git/info/exclude`.
-  - Schema fields: `shared`, `persona` (`ray` | `rae`), `themePosture` (`dual-adaptive`, `warm-hospitality-light`, `night-shift-dark`, `Didot`), `complianceCompartment` (`commercial` | `cmmc` | `finsec` | `hipaa`), `enclaveId`, `teamSlug`, `outboundTrustStep`, `safeTopics`, `crisisBreaker` (`tripped`, `reason`, `reopenRateThreshold`, `sentimentSpikeThreshold`, `escalateTo`), `kbPaths`, `activeTickets`, `churnSignals`, and compact `memoryConfig: { maxDigestTokens: 800, maxInjectTokens: 2000 }`.
+  - Schema fields: `shared`, `persona` (`ray` | `rae`), `themePosture` (`dual-adaptive`, `warm-hospitality-light`, `night-shift-dark`, `Didot`), `complianceCompartment` (`commercial` | `cmmc` | `finsec` | `hipaa`), `enclaveId`, `teamSlug`, `outboundTrustStep`, `safeTopics`, `crisisBreaker` (`tripped`, `reason`, `reopenRateThreshold`, `sentimentSpikeThreshold`, `escalateTo`), `kbPaths`, `kbUpdates`, `activeTickets`, `churnSignals`, and compact `memoryConfig: { maxDigestTokens: 800, maxInjectTokens: 2000 }`.
   - **Never stores raw memory arrays** — all learned memories live exclusively under `$CREW_CONFIG_DIR`.
-- **Immutable & Sibling Store Protection (`hooks/guard.js`):**
-  - Strictly read-only on `.ai-audit/` VIBES provenance (`manifest.json`, `annotations.jsonl`, `audit.db`, `.session_state.json`, `blobs/`, `attestations/`, `incidents/`, `evidence/`, `wal/`) — `hooks/guard.js` hard-blocks direct writes/edits or destructive shell commands (including POSIX path-traversal attempts).
-  - Strictly read-only on `.crew.json` (Executive policy owned by `HeadHoncho` / Crew).
-  - Hard-blocks direct writes/edits to `.rainmaker.json` and all 11 other sibling single-owner Crew stores.
+- **Immutable, Sibling Store & Hardening Protection (`hooks/guard.js`):**
+  - Strictly read-only on `.ai-audit/` VIBES provenance (`manifest.json`, `annotations.jsonl`, `audit.db`, `.session_state.json`, `blobs/`, `attestations/`, `incidents/`, `evidence/`, `wal/`) and `.crew.json` (Executive policy owned by `HeadHoncho` / Crew).
+  - Hard-blocks direct writes/edits to `.rainmaker.json`, all 11 other sibling single-owner Crew stores, and any dynamically registered §4.5 sibling stores, plus `USERCHAMP_ROLE=worker` mutations to `.userchamp.json`.
+  - Enforces multi-view `RT-GATE-01` de-obfuscation (`\uXXXX`/`\xXX`, NFKC/invisible stripping, URL-decode, bounded Base64), `EL-01` symlink & `ln`/`ln -s` source inspection (`fs.realpathSync`), `EL-04` literal `GENERIC_SECRET` & unsafe shell blocks (`curl|sh`, disabled TLS, `chmod 777`, `git --no-verify`) at default `full` level, and cross-harness tool coverage (Claude `Write`/`Edit`/`MultiEdit`/`NotebookEdit`/`Bash`, Codex `apply_patch`/`exec_command`/`shell_command`, Grok & Cursor `write_file`/`edit_file`/`create_file`/`search_replace`/`patch_file`/`run_command`/`terminal`).
 - **Lock-Free PM Intake Queue (`.rainmaker-inbox.jsonl`):**
   - `appendDeduplicatedInboxProposal(root, proposal)` validates `reproVerified === true` (except crisis `safe-gate` alerts), censors all secrets/PII/URLs/hostnames/IPs/local paths/regulated markers, deduplicates pending/approved rows by `(from, boundary, normalizedSummary)`, enforces **LF-only** (`\n`, zero `\r`) and strictly `< 4096` UTF-8 bytes per line (`INBOX_MAX_LINE_BYTES = 4096`), and appends atomically via `fs.appendFileSync`.
 - **Crew Spark (`✦`) Automation:** `detectSparkConfig(root)` checks `.crew/sparks.yaml` (`crew spark`, primary) with optional backwards-compatible read-fallback to `.crew/cue.yaml` or `.maestro/cue.yaml`.
@@ -188,18 +192,18 @@ const CREW_PIPELINE_ORDER = [
   - Tier 3: `memory/grpo-signals.jsonl`.
 - **Regulated Enclave Scope (`$CREW_CONFIG_DIR/enclaves/<enclave-id>/`):**
   - Mirrors Tier 1 (`enclaves/<enclave-id>/memory/agents/userchamp/`), Tier 2 (`enclaves/<enclave-id>/team-memory/`), and Tier 3 (`enclaves/<enclave-id>/grpo-signals.jsonl`).
-- **Unified Record Envelope:** Every JSONL line contains `{ id, personaId: "userchamp", bucket, scope, trustTier, classification, confidence, grpoScore, supersedes, createdAtIso, lastConfirmedIso, summary, tags }`, is strictly `< 4096` UTF-8 bytes, LF-only (zero `\r`), and `guard`-scrubbed.
+- **Unified Record Envelope:** Every JSONL line contains `{ id, personaId: "userchamp", bucket, scope, trustTier, classification, confidence, grpoScore, supersedes, createdAtIso, lastConfirmedIso, summary, tags, pinned }` (plus `enclaveId` when regulated), is strictly `< 4096` UTF-8 bytes, LF-only (zero `\r`), and `guard`-scrubbed.
 - **Hard Compliance Compartment Wall:** `commercial`, `cmmc`, `finsec`, and `hipaa` never cross-read, merge, or export GRPO signals across compartment boundaries.
 - **Anti-Memory-Poisoning Gate (`Memory Write Authority`):** Untrusted provenance (`external_human`, `event`, `cross_effort`) or payloads carrying `<untrusted_external_human_data>`, `<untrusted_event_data>`, or `<untrusted_cross_effort_data>` are hard-blocked from mutating `preferences.jsonl` or `learned-skills/`.
 - **Token-Budgeted Injection & Passive GRPO:** Compact `.userchamp.json` store digest stays `<= 800` estimated tokens (zero raw JSON dump); Deviation-Driven top-K memory selection stays within `<= 1,500–2,500` estimated tokens/turn (default `2,000`); passive GRPO scoring updates `grpoScore` deterministically within `[-1.0, 2.0]`.
-- **Transparent Human Controls:** `/userchamp-memory` (and `/userchamp memory`) exposes `inspect`, `pin`, `edit`, `forget`, and `reset` with `trustTier: "verified_human"`.
+- **Transparent Human Controls:** `/userchamp-memory` (and `/userchamp memory`) exposes `inspect`, `pin`, `unpin`, `edit`, `forget`, and `reset [--include-pinned]` with `trustTier: "verified_human"`.
 
 ---
 
 ## 7. Hermetic 9-Harness Portability (`scripts/install-all.js`)
 
-- Zero external dependencies; auto-discovers and syncs **Claude Code**, **OpenAI Codex**, **GitHub Copilot CLI**, **Grok CLI**, **Antigravity CLI & IDE**, **Gemini CLI**, **Pi / Oh My Pi**, **OpenCode / Kilo Code**, and **Cursor** (see [`INSTALL.md`](INSTALL.md)).
-- Supports selective targeting (`--harness <id[,id...]>` / `--harnesses`), `--dry-run`, `--json`, `--no-pull`, `--antigravity-mode=<skills|agents>` (`scripts/antigravity-mode.js`), `--sloptimize`, and `--graph-nav`.
+- Zero external dependencies; invoked via `node scripts/install-all.js`, `npm run sync`, `npm run install:all`, or the `userchamp-sync` package bin. Auto-discovers and syncs **Claude Code**, **OpenAI Codex**, **GitHub Copilot CLI**, **Grok CLI**, **Antigravity CLI & IDE**, **Gemini CLI**, **Pi / Oh My Pi**, **OpenCode / Kilo Code**, and **Cursor** (see [`INSTALL.md`](INSTALL.md)).
+- Supports selective targeting (`--harness <id[,id...]>` / `--harnesses`), `--dry-run`, `--json`, `--no-pull`, `--antigravity-mode=<skills|agents>` (`scripts/antigravity-mode.js`), `--sloptimize`, and `--graph-nav`. Tooling policies (`--sloptimize` / `--graph-nav`) persist to `${XDG_CONFIG_HOME:-~/.config}/userchamp/config.json` (`toolingIntegration`), with read-only fallback from `$CREW_CONFIG_DIR/registry.json`.
 - Uses shared fail-closed filesystem guards (`lib/fs-safe.js`), scrubs child env vars (`NODE_OPTIONS`, `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `GIT_SSH_COMMAND`), runs all subprocesses with `shell: false`, resolves npm `.cmd` shims safely to contained `.js`/`.cjs`/`.mjs` entrypoints, migrates Codex TOML via `scripts/codex-config.js`, idempotently merges `~/.cursor/hooks.json` via `scripts/cursor-sync.js`, validates Grok plugin IDs against `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`, registers UserChamp into `$CREW_CONFIG_DIR/registry/personas/userchamp.json` (stripping repo-only `installerTargets`) + `< 4096B` LF-only `presence.jsonl`, and prunes superseded cached versions in Claude Code, Codex, and Grok.
 
 ---
@@ -209,5 +213,5 @@ const CREW_PIPELINE_ORDER = [
 1. `npm test` runs `node --test test/*.test.js` with zero external dependencies and 100% pass rate (zero skipped tests or warnings).
 2. `AGENTS.md` and `skills/userchamp/SKILL.md` body after YAML frontmatter are byte-for-byte identical and `<= 110` lines.
 3. Exact shared `package.json` description matches across all 9 harness manifests and `README.md`; `hooks/hooks.json` and stray `skills/plugin.json` do not exist; `plugin.json`, `.codex-plugin/plugin.json`, and `.github/plugin/plugin.json` have no `hooks` key; `.grok-plugin/marketplace.json` uses `"source": "./"`; `crew-persona.json` lists all 9 harnesses in `installerTargets.harnesses`.
-4. All vendored visual assets (`assets/` and `favicon.ico`) for both **Rescue Ray** and **Rescue Rae** across light/dark themes exist with valid PNG (`89 50 4E 47`), ICO (`00 00 01 00`), and `<svg` signatures; `npm pack --dry-run` honors the tight `package.json` `"files"` allowlist (excluding raw PNGs, `test/`, `.maestro/`, and `.crew/flashmob/`).
+4. All 59 vendored visual assets (`assets/` and `favicon.ico` — 49 generated by `scripts/build-assets.js` at 1× matching dimensions for SVG-backed PNGs + 10 curated PNGs) for both **Rescue Ray** and **Rescue Rae** across light/dark themes exist with valid PNG (`89 50 4E 47`), ICO (`00 00 01 00`), and `<svg` signatures; `npm pack --dry-run` honors the tight `package.json` `"files"` allowlist (excluding raw PNGs, `test/`, `.maestro/`, and `.crew/flashmob/`).
 5. Zero absolute local filesystem paths or forbidden internal hook tokens appear in any tracked documentation, skill, subagent, or example config.

@@ -46,7 +46,7 @@ const CREW_PIPELINE_ORDER = [
 
 ## 2. Design Principles: Loose Coupling, Single-Owner State & External-Human Safety
 
-- **Independent 8-Harness Installation:** `UserChamp` (`openasocket/UserChamp`) runs standalone across **Claude Code**, **OpenAI Codex**, **GitHub Copilot CLI**, **Grok CLI**, **Antigravity CLI**, **Gemini CLI**, **Pi / Oh My Pi**, and **OpenCode / Kilo Code** with zero runtime dependencies, hermetic `scripts/install-all.js` (`--dry-run`, `shell: false`, `.cmd` shim resolution, `^[a-z0-9-]+$` Grok TOML merge, superseded cache-version pruning), and zero errors when sibling Crew plugins are absent.
+- **Independent 9-Harness Installation:** `UserChamp` (`openasocket/UserChamp`) runs standalone across **Claude Code**, **OpenAI Codex**, **GitHub Copilot CLI**, **Grok CLI**, **Antigravity CLI & IDE**, **Gemini CLI**, **Pi / Oh My Pi**, **OpenCode / Kilo Code**, and **Cursor** (`scripts/cursor-sync.js`, `.cursor-plugin/`, lazy `rules/userchamp.mdc` with `alwaysApply: false`, `hooks/cursor-hooks.json`, `hooks/cursor-adapter.js`) with zero runtime dependencies, hermetic `scripts/install-all.js` (`--harness`, `--dry-run`, `--antigravity-mode`, `--sloptimize`, `--graph-nav`, `scripts/codex-config.js`, `lib/fs-safe.js`, `shell: false`, `.cmd` shim resolution, `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$` Grok TOML merge, superseded cache-version pruning), and zero errors when sibling Crew plugins are absent.
 - **Automatic Peer Discovery & Ensemble Election:** When 2+ Crew personas are installed or active in a workspace, `hooks/ensemble.js` elects a deterministic Ensemble Leader from `CREW_PIPELINE_ORDER`, adapts mandatory reply footers to domain-routed mode so personas never stack competing footers on one turn, and emits the shared `Crew Peers [active]` summary once.
 - **Single-Owner State & Immutable File Protection (`hooks/guard.js`):**
   - `UserChamp` is the **sole writer** of `.userchamp.json`.
@@ -108,6 +108,7 @@ Committed to Git by default (`shared: true`; `/userchamp share off` moves it to 
     "escalateTo": ["headhoncho", "human"]
   },
   "kbPaths": ["docs/help", "docs/faq"],
+  "kbUpdates": [],
   "activeTickets": [
     {
       "id": "UC-101",
@@ -148,6 +149,18 @@ Every line appended to `.rainmaker-inbox.jsonl` is strictly `< 4096` bytes (`Buf
 {"id":"uc-p4x8c2","timestampIso":"2026-11-23T20:02:00Z","from":"userchamp","persona":"Rescue Rae","kind":"churn-risk","boundary":"onboarding->cli-in","ePatch":"15m (10 LOC)","summary":"4 new users stalled on first-run sync flag confusion; needs zero-config default","userImpact":8,"urgency":8,"reproVerified":true,"ticketCount":4,"status":"pending"}
 ```
 
+### 4.5 Dynamic Drop-In Persona Registry & Anti-Hijack Contract
+
+`hooks/ensemble.js` and `scripts/install-all.js` implement the §4.5 self-describing persona registry under `$CREW_CONFIG_DIR/registry/`:
+
+- **Drop-In Descriptor (`$CREW_CONFIG_DIR/registry/personas/<id>.json`):** Written atomically (`0o600` temp file + rename) with fail-closed symlink checks. Before writing, `scripts/install-all.js` strips the repo-only `installerTargets` field from `crew-persona.json` so strict Rust `#[serde(deny_unknown_fields)]` loaders accept the drop-in descriptor cleanly.
+- **Presence Stream (`$CREW_CONFIG_DIR/registry/presence.jsonl`):** Appends strictly `< 4096`-byte LF-only JSONL presence records (`schemaVersion`, `id`, `handle`, `version`, `kind`, `squad`, `pipelinePriority`, `storeFile`, `registeredAtIso`) via `O_APPEND | O_NOFOLLOW`.
+- **Anti-Hijack Invariants (`hooks/ensemble.js`):**
+  - Rejects symlinks (`lstatSync` + `O_NOFOLLOW`), files `> 32 KiB` (`32768` bytes), prototype-pollution keys (`__proto__`, `constructor`, `prototype`), secrets/URLs/emails/local paths, invalid IDs (`!/^[a-z][a-z0-9-]{1,47}$/`), filename/`id` mismatches, reserved IDs (`crew`, `ai-audit`, `maestro`, `all`, `coordinator`, `rainmaker-inbox`, `git`, `env`), and any descriptor where `storeFile !== '.' + id + '.json'`.
+  - **Priority Clamping:** Official 13 core universal personas remain pinned to priorities `10..130` (`userchamp = 100`); any non-core or non-universal persona declaring `pipelinePriority < 200` is clamped to `200`, and ensemble leadership sorts deterministically by `(pipelinePriority ASC, id ASC)`.
+  - **Dynamic Sibling-Store Protection:** `getDynamicSiblingStoreMap` merges validated §4.5 drop-in stores with the 12 core sibling stores so `hooks/guard.js` automatically blocks direct writes to community/DomainCraft sibling `.<id>.json` stores as well.
+- **Manifest vs. Runtime Wire Envelope Note:** `crew-persona.json` declares `"wireEnvelope": "[USERCHAMP-RESOLUTION]"` for registry descriptor metadata, while runtime hooks (`hooks/store.js`, `hooks/prompt.js`, and skills) emit the three canonical operational envelopes: `[USERCHAMP-TICKET]`, `[CREW-PUSHBACK]`, and `[CREW-SYNC]`.
+
 ---
 
 ## 5. Unified `$CREW_CONFIG_DIR` (`~/.config/crew`) 3-Tier Memory & Self-Improvement Standard
@@ -187,15 +200,16 @@ $CREW_CONFIG_DIR/                                # Defaults to ~/.config/crew
     "createdAtIso": "2026-11-23T20:00:00Z",
     "lastConfirmedIso": "2026-11-23T20:00:00Z",
     "summary": "Compact-mode draft loss stems from state serializer omitting draft buffer",
-    "tags": ["session-resume", "repro-verified", "propellerhead"]
+    "tags": ["session-resume", "repro-verified", "propellerhead"],
+    "pinned": false
   }
   ```
-  - Bucket-specific fields extend this envelope (`key`/`value`/`pinned`/`halfLifeDays` in `preferences.jsonl`; `context`/`hypothesis`/`action`/`verifiedOutcome` in `insights.jsonl`; `signature`/`failedAction`/`reason`/`hits` in `dead-ends.jsonl`; validated `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$` slug + YAML frontmatter in `learned-skills/<slug>.md`).
+  - Regulated enclave records also include `"enclaveId": "<enclave-id>"`. Bucket-specific fields extend this envelope (`key`/`value`/`halfLifeDays` in `preferences.jsonl`; `context`/`hypothesis`/`action`/`verifiedOutcome` in `insights.jsonl`; `signature`/`failedAction`/`reason`/`hits` in `dead-ends.jsonl`; validated `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$` slug + YAML frontmatter in `learned-skills/<slug>.md`).
 - **Hard Compliance Compartment Wall:** Regulated enclave memories (`enclaves/<enclave-id>/`, `classification` in `cmmc|finsec|hipaa`) can **never** be read by, exported to, or merged into `commercial` (`memory/`) or a different enclave.
 - **Anti-Memory-Poisoning Gate (`Memory Write Authority`):** Any payload originating from `<untrusted_external_human_data>`, `<untrusted_event_data>`, or `<untrusted_cross_effort_data>` (or provenance `external_human`, `event`, `cross_effort`) is **hard-blocked** from mutating `preferences.jsonl` or `learned-skills/`.
 - **Token-Budgeted Hook Injection:** `AGENTS.md <= 110` lines; `SessionStart` / `SubagentStart` injects **only** a compact `.userchamp.json` store digest (`<= 800` tokens, zero raw JSON dump) + Deviation-Driven top-K memory injection (`<= 1,500–2,500` tokens, default `2,000`).
 - **Training-Free GRPO Passive Scoring:** Appends `< 4096B` LF-only objective signals (`ticketReopened`, `draftEditedByHuman`, `vvAccepted`, `prismRiskDelta`, `edgelordSurvived`) to `grpo-signals.jsonl` (enclave-isolated when regulated) and updates `grpoScore` in `[-1.0, 2.0]`.
-- **Transparent Human Control:** `/userchamp-memory` (and `/userchamp memory`) exposes `inspect`, `pin`, `edit`, `forget`, and `reset`.
+- **Transparent Human Control:** `/userchamp-memory` (and `/userchamp memory`) exposes `inspect`, `pin`, `unpin`, `edit`, `forget`, and `reset [--include-pinned]`.
 
 ---
 
@@ -251,6 +265,6 @@ Action: Align landing-page onboarding copy (StoryTeller) and 5-second CLI defaul
 
 ## 7. Crew Spark (`✦`) Automation, Read-Only VIBES & `.crew.json` Protection
 
-- **Crew Spark (`✦`) (`.crew/sparks.yaml`, `crew spark`):** Primary automation surface wiring GitHub issue triage, Help Center drift checks, weekly churn-signal digests, and `universe.sync` release-note updates using canonical `{{SPARK_*}}` variables, `<untrusted_event_data>` framing, and `alwaysConfirmActions` for external sends. `hooks/store.js` checks `.crew/sparks.yaml` first and preserves optional read-fallback detection for legacy `.crew/cue.yaml` / `.maestro/cue.yaml` (never branding Crew's engine as "Crew Cue").
+- **Crew Spark (`✦`) (`.crew/sparks.yaml`, `crew spark`):** Primary automation surface wiring GitHub issue triage, Help Center drift checks, weekly churn-signal digests, and `universe.sync` release-note updates using canonical `{{SPARK_*}}` variables, `<untrusted_event_data>` framing, and `alwaysConfirmActions` for external sends. `hooks/store.js` checks `.crew/sparks.yaml` first and preserves optional read-fallback detection for legacy `.crew/cue.yaml` / `.maestro/cue.yaml` (always branded as Crew Spark, never the legacy cue name).
 - **Read-Only VIBES Provenance (`.ai-audit/`):** `UserChamp` may read `.ai-audit/annotations.jsonl` and `.ai-audit/incidents/` to verify bug reproductions and feed PRISM risk deltas into passive GRPO scoring, while `hooks/guard.js` hard-blocks any direct mutation or deletion of `.ai-audit/` artifacts (`manifest.json`, `annotations.jsonl`, `audit.db`, `blobs/`, `attestations/`, `incidents/`, `evidence/`, `wal/`).
 - **Read-Only Executive Policy (`.crew.json`):** `hooks/guard.js` hard-blocks any direct mutation or deletion of `.crew.json` (owned by Crew / `HeadHoncho`).

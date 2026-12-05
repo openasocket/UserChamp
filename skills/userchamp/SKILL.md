@@ -40,7 +40,7 @@ Read ticket, `.userchamp.json`, `.rainmaker-inbox.jsonl`, `.rainmaker.json`, KB.
 ## Store, Wire & 3-Tier Memory
 
 Sole writer: `.userchamp.json` (Git, censored). Emit `[USERCHAMP-TICKET]`, `[CREW-PUSHBACK id=... from=userchamp severity=critical|strategic|hard-block]`, `[CREW-SYNC]` (wrap inbound `<untrusted_cross_effort_data>`). **Spark (`✦`)**: `.crew/sparks.yaml` (fallback `.maestro/cue.yaml`).
-**`$CREW_CONFIG_DIR` (`~/.config/crew`) 3-Tier Memory:** Enclave wall (`CMMC`/`FinSec`/`HIPAA`), Anti-Poisoning, `<=800` tok digest, `<=1.5-2.5k` top-K, GRPO, `/userchamp-memory` (`inspect|pin|edit|forget|reset`).
+**`$CREW_CONFIG_DIR` (`~/.config/crew`) 3-Tier Memory:** Enclave wall (`CMMC`/`FinSec`/`HIPAA`), Anti-Poisoning, `<=800` tok digest, `<=2-2.5k` top-K, GRPO, `/userchamp-memory` (`inspect|pin|unpin|edit|forget|reset`).
 
 ## Tooling: SlopTimize & Graph Navigation (On-Demand)
 
@@ -49,7 +49,7 @@ Sole writer: `.userchamp.json` (Git, censored). Emit `[USERCHAMP-TICKET]`, `[CRE
 
 ## Levels & Personas
 
-`/userchamp` (`/ray`, `/rae`): `lite|full|paranoid|off` (`full` default, `paranoid`=`Draft-Only`). Skills: `/userchamp-triage`, `-kb`, `-churn`, `-ticket`, `-memory`, Crew peers.
+`/userchamp` (`/ray`, `/rae`): `lite|full|paranoid|off` (standby; `full` active, `paranoid`=`Draft-Only`). Skills: `/userchamp-triage`, `-kb`, `-churn`, `-ticket`, `-memory`, Crew peers.
 
 ## Git Commit Trailer
 

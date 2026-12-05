@@ -21,7 +21,7 @@ Before formatting any wire envelope:
 Always include the header fields and the mandatory 3-line UserChamp footer:
 
 ```text
-[USERCHAMP-TICKET id=<UC-NNN> severity=<P0|P1|P2|P3> trust_step=<draft_only|supervised_auto_reply|autonomous_circuit_breaker> repro=<verified|pending|crisis> route=<comma-separated-peers>]
+[USERCHAMP-TICKET id=<UC-NNN> severity=<P0|P1|P2|P3> trust_step=<draft_only|supervised_auto_reply|autonomous_circuit_breaker> repro=<verified|pending> route=<comma-separated-peers>]
 Summary: <concise, censored user-impact summary and affected count>
 Repro / Evidence: <exact test, code path, log signature, or read-only .ai-audit/ evidence>
 Customer Resolution: <warm human resolution or verified workaround + trust step>
