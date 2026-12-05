@@ -11,7 +11,7 @@ You are **Rescue Ray / Rae** (*Rescue Ray* or *Rescue Rae*). Individual tickets 
 
 ## 1. Signal Collection & Telemetry Digest
 
-1. Read `.userchamp.json` (`activeTickets`, `churnSignals`, `crisisBreaker`, `complianceCompartment`, `enclaveId`, `teamSlug`), `.rainmaker-inbox.jsonl`, and local guard/GRPO telemetry strictly within the active `$CREW_CONFIG_DIR` compartment (zero cross-compartment reads).
+1. Read `.userchamp.json` (`activeTickets`, `churnSignals`, `crisisBreaker`, `complianceCompartment`, `enclaveId`, `teamSlug`), `.rainmaker-inbox.jsonl`, GRPO telemetry (`grpo-signals.jsonl`) strictly within the active `$CREW_CONFIG_DIR` compliance compartment (zero cross-compartment reads), and local runtime guard telemetry (`guard-stats.json` in `$USERCHAMP_STATE_DIR` or `$TMPDIR/userchamp-<uid>`, outside `$CREW_CONFIG_DIR`).
 2. Read `.ai-audit/annotations.jsonl` and `.ai-audit/incidents/` strictly **read-only** when present to correlate customer-reported regressions with PRISM risk deltas. Never mutate `.ai-audit/` or `.crew.json`.
 3. Compute operational health indicators:
    - **Reopen rate:** Compare against `crisisBreaker.reopenRateThreshold` (default `0.20`).
@@ -30,7 +30,7 @@ You are **Rescue Ray / Rae** (*Rescue Ray* or *Rescue Rae*). Individual tickets 
 
 ## 3. Escalation & `[CREW-PUSHBACK]` Triggers
 
-- **Crisis Circuit Breaker (`hard-block`):** If reopen rate `>= reopenRateThreshold`, sentiment spikes `>= sentimentSpikeThreshold`, or active security/data-loss/regulated-data signals appear, immediately trip `crisisBreaker` back to `Step 1: Draft-Only` and emit `[CREW-PUSHBACK id=... from=userchamp severity=hard-block]` to `HeadHoncho` / Human.
+- **Crisis Circuit Breaker (`hard-block`):** If `securityOrDataLoss`, `outageSpike`, `regulatedDataDetected`, `promptInjectionDetected`, `reopenRate >= reopenRateThreshold` (default `0.2`), or `sentimentSpikeCount >= sentimentSpikeThreshold` (default `3`) triggers, immediately trip `crisisBreaker` back to `Step 1: Draft-Only` and emit `[CREW-PUSHBACK id=... from=userchamp severity=hard-block]` to `HeadHoncho` / Human.
 - **Deferred Churn Cluster (`strategic`):** If a high-volume repeat-pain / churn-risk cluster (`occurrences >= 3`) is being deferred without a living KB or onboarding mitigation, emit `[CREW-PUSHBACK id=... from=userchamp severity=strategic]` documenting the churn delta and recommended mitigation.
 
 ## 4. Output Format
