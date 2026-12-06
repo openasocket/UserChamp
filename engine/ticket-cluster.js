@@ -51,6 +51,7 @@ const {
   readStore,
   readInbox,
   appendDeduplicatedInboxProposal,
+  assertSafeEngineOutputPath,
 } = store;
 const {
   MAX_JSON_OUTPUT_BYTES,
@@ -379,11 +380,39 @@ function ingestAndScrubTickets(rawTickets) {
   let promptInjectionCount = 0;
   const regulatedDomainsSet = new Set();
 
+  const ALLOWED_TICKET_STATUSES = new Set([
+    'open',
+    'new',
+    'pending',
+    'triaged',
+    'in_progress',
+    'in-progress',
+    'waiting',
+    'escalated',
+    'reopened',
+    'resolved',
+    'closed',
+    'loop_closed',
+    'done',
+    'fixed',
+    'hold',
+    'on_hold',
+    'blocked',
+  ]);
+
   for (let idx = 0; idx < slice.length; idx++) {
     const raw = isPlainObject(slice[idx]) ? slice[idx] : { body: String(slice[idx] == null ? '' : slice[idx]) };
 
     const rawId = raw.id ?? raw.ticketId ?? raw.ticket_id ?? `TKT-${String(idx + 1).padStart(4, '0')}`;
-    let safeId = sanitizeText(String(rawId), 48).replace(/[^A-Za-z0-9_.:-]/g, '-');
+    const idRes = scrubExternalField(String(rawId), {
+      source: `ticket:idx-${idx + 1}:id`,
+      maxChars: 48,
+      singleLine: true,
+    });
+    let safeId =
+      idRes.sensitiveRedacted || idRes.regulatedDetected || idRes.promptInjectionDetected
+        ? ''
+        : sanitizeText(idRes.text, 48).replace(/[^A-Za-z0-9_.:-]/g, '-');
     if (!safeId || safeId === '[redacted]' || seenIds.has(safeId)) {
       safeId = `TKT-${String(idx + 1).padStart(4, '0')}`;
     }
@@ -406,6 +435,8 @@ function ingestAndScrubTickets(rawTickets) {
       singleLine: false,
     });
 
+    const allFieldResults = [idRes, subjectRes, bodyRes];
+
     const rawTags = Array.isArray(raw.tags)
       ? raw.tags
       : Array.isArray(raw.labels)
@@ -418,34 +449,51 @@ function ingestAndScrubTickets(rawTickets) {
         maxChars: 48,
         singleLine: true,
       });
+      allFieldResults.push(scrubbedTag);
       if (scrubbedTag.text && scrubbedTag.text !== '[redacted]' && !safeTags.includes(scrubbedTag.text.toLowerCase())) {
         safeTags.push(scrubbedTag.text.toLowerCase());
       }
     }
 
     const rawCategory = raw.category ?? raw.topic ?? '';
-    const safeCategory = rawCategory
+    const categoryRes = rawCategory
       ? scrubExternalField(String(rawCategory), {
           source: `ticket:${safeId}:category`,
           maxChars: 48,
           singleLine: true,
-        }).text.toLowerCase()
-      : '';
+        })
+      : null;
+    if (categoryRes) allFieldResults.push(categoryRes);
+    const safeCategory = categoryRes ? categoryRes.text.toLowerCase() : '';
 
     const rawErrorCode = raw.errorCode ?? raw.error_code ?? '';
-    const safeErrorCode = rawErrorCode
+    const errorCodeRes = rawErrorCode
       ? scrubExternalField(String(rawErrorCode), {
           source: `ticket:${safeId}:error-code`,
           maxChars: 48,
           singleLine: true,
-        }).text
-      : '';
+        })
+      : null;
+    if (errorCodeRes) allFieldResults.push(errorCodeRes);
+    const safeErrorCode = errorCodeRes ? errorCodeRes.text : '';
 
-    const sensitiveRedacted = subjectRes.sensitiveRedacted || bodyRes.sensitiveRedacted;
-    const regulatedDetected = subjectRes.regulatedDetected || bodyRes.regulatedDetected;
-    const regulatedDomains = [...new Set([...subjectRes.regulatedDomains, ...bodyRes.regulatedDomains])];
-    const promptInjectionDetected = subjectRes.promptInjectionDetected || bodyRes.promptInjectionDetected;
-    const promptInjectionSignals = [...new Set([...subjectRes.promptInjectionSignals, ...bodyRes.promptInjectionSignals])];
+    const rawStatusStr = raw.status == null ? '' : String(raw.status);
+    const statusRes = rawStatusStr
+      ? scrubExternalField(rawStatusStr, {
+          source: `ticket:${safeId}:status`,
+          maxChars: 24,
+          singleLine: true,
+        })
+      : null;
+    if (statusRes) allFieldResults.push(statusRes);
+    const statusCandidate = statusRes ? sanitizeText(statusRes.text, 24).toLowerCase() : 'open';
+    const status = ALLOWED_TICKET_STATUSES.has(statusCandidate) ? statusCandidate : 'open';
+
+    const sensitiveRedacted = allFieldResults.some((r) => r.sensitiveRedacted);
+    const regulatedDetected = allFieldResults.some((r) => r.regulatedDetected);
+    const regulatedDomains = [...new Set(allFieldResults.flatMap((r) => r.regulatedDomains || []))];
+    const promptInjectionDetected = allFieldResults.some((r) => r.promptInjectionDetected);
+    const promptInjectionSignals = [...new Set(allFieldResults.flatMap((r) => r.promptInjectionSignals || []))];
 
     if (sensitiveRedacted) sensitiveRedactedCount += 1;
     if (regulatedDetected) {
@@ -454,7 +502,6 @@ function ingestAndScrubTickets(rawTickets) {
     }
     if (promptInjectionDetected) promptInjectionCount += 1;
 
-    const status = sanitizeText(String(raw.status || 'open'), 24).toLowerCase() || 'open';
     const reopenCountRaw = Number(raw.reopenCount ?? raw.reopen_count ?? (raw.reopened || status === 'reopened' ? 1 : 0));
     const reopenCount = Number.isFinite(reopenCountRaw) && reopenCountRaw > 0 ? Math.floor(reopenCountRaw) : 0;
     const reopened = Boolean(raw.reopened || status === 'reopened' || reopenCount > 0);
@@ -631,7 +678,7 @@ function sharedErrorCodeBoost(codesA, codesB) {
 // 4. SQLite FTS5 Primary Indexer & Similarity Engine (shell: false, scrubbed env)
 // ---------------------------------------------------------------------------
 
-function resolveSqliteDbPath(resolvedRoot, dbOption) {
+function resolveSqliteDbPath(resolvedRoot, dbOption, env = process.env) {
   if (typeof dbOption === 'string' && dbOption.trim()) {
     const raw = dbOption.trim();
     if (raw.includes('\0')) {
@@ -640,13 +687,13 @@ function resolveSqliteDbPath(resolvedRoot, dbOption) {
     if (/^(?:file:|:\w+:)/i.test(raw)) {
       throw makeClusterError('DB_INVALID_PATH', 'Refusing SQLite URI or special identifier in --db');
     }
-    const resolvedDb = path.resolve(resolvedRoot, raw);
-    assertNoSymlinksInAncestors(resolvedDb);
-    const existing = assertNotSymlinkIfExists(resolvedDb, 'sqlite database');
-    if (existing && existing.isDirectory()) {
-      throw makeClusterError('DB_INVALID_PATH', `Refusing directory as --db path: ${raw}`);
-    }
-    return resolvedDb;
+    return assertSafeEngineOutputPath(raw, resolvedRoot, {
+      env,
+      flagName: '--db',
+      label: 'sqlite database',
+      invalidCode: 'DB_INVALID_PATH',
+      protectedCode: 'ENGINE_PROTECTED_OUT',
+    });
   }
   const resolvedDb = assertPathWithinRoot(resolvedRoot, DEFAULT_DB_REL_PATH, 'sqlite database');
   const existing = assertNotSymlinkIfExists(resolvedDb, 'sqlite database');
@@ -696,7 +743,7 @@ function indexAndScoreWithSqliteFts5(prepared, options = {}) {
     return { ok: false, reason: 'sqlite3-not-found', dbPath: null, neighborScores: null };
   }
 
-  const resolvedDb = resolveSqliteDbPath(resolvedRoot, dbOption);
+  const resolvedDb = resolveSqliteDbPath(resolvedRoot, dbOption, env);
   const dbDir = path.dirname(resolvedDb);
   assertNoSymlinksInAncestors(dbDir);
   fs.mkdirSync(dbDir, { recursive: true, mode: 0o700 });
@@ -1021,9 +1068,14 @@ function postLoopbackJson(urlInfo, endpointPath, bodyObj, timeoutMs) {
   return new Promise((resolve, reject) => {
     const payload = Buffer.from(JSON.stringify(bodyObj), 'utf8');
     let settled = false;
+    let deadlineTimer = null;
     const finish = (err, res) => {
       if (settled) return;
       settled = true;
+      if (deadlineTimer) {
+        clearTimeout(deadlineTimer);
+        deadlineTimer = null;
+      }
       if (err) reject(err);
       else resolve(res);
     };
@@ -1060,6 +1112,12 @@ function postLoopbackJson(urlInfo, endpointPath, bodyObj, timeoutMs) {
         res.on('error', (err) => finish(err));
       }
     );
+
+    deadlineTimer = setTimeout(() => {
+      req.destroy();
+      finish(new Error(`Ollama loopback request exceeded ${timeoutMs}ms wall-clock deadline`));
+    }, timeoutMs);
+    if (typeof deadlineTimer.unref === 'function') deadlineTimer.unref();
 
     req.on('timeout', () => {
       req.destroy();
@@ -2239,15 +2297,13 @@ async function runTicketCluster(options = {}) {
   if (options.writeReport !== false) {
     let resolvedOut;
     if (options.out) {
-      if (typeof options.out !== 'string' || !options.out.trim() || options.out.includes('\0')) {
-        throw makeClusterError('REPORT_INVALID_OUT', 'Invalid --out path: expected non-empty file path');
-      }
-      resolvedOut = path.resolve(resolvedRoot, options.out.trim());
-      assertNoSymlinksInAncestors(resolvedOut);
-      const outStat = assertNotSymlinkIfExists(resolvedOut, 'output path');
-      if (outStat && outStat.isDirectory()) {
-        throw makeClusterError('REPORT_INVALID_OUT', `Refusing directory as --out path: ${options.out}`);
-      }
+      resolvedOut = assertSafeEngineOutputPath(options.out, resolvedRoot, {
+        env,
+        flagName: '--out',
+        label: 'output path',
+        invalidCode: 'REPORT_INVALID_OUT',
+        protectedCode: 'ENGINE_PROTECTED_OUT',
+      });
     } else {
       resolvedOut = assertPathWithinRoot(resolvedRoot, DEFAULT_REPORT_REL_PATH, 'report path');
     }
@@ -2493,7 +2549,9 @@ async function main(argv = process.argv.slice(2)) {
   }
 
   try {
-    const result = await runTicketCluster(opts);
+    const result = await runTicketCluster(
+      opts.json ? { ...opts, maxBytes: Math.max(MIN_OUTPUT_BYTES, (opts.maxBytes || MAX_JSON_OUTPUT_BYTES) - 1) } : opts
+    );
     if (opts.json) {
       process.stdout.write(JSON.stringify(result) + '\n');
     } else {

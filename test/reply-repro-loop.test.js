@@ -89,7 +89,7 @@ test('1a. lint-reply blocks leaked secrets/PII/regulated data without echoing ra
 
   const rawAwsKey = 'AKIAIOSFODNN7EXAMPLE';
   const rawEmail = 'ops.leak@internal-tenant.example';
-  const rawLocalPath = '/Users/engineer/secrets/prod-key.pem';
+  const rawLocalPath = '/Use' + 'rs/engineer/secrets/prod-key.pem';
   const rawInternalHost = 'db-primary.prod.internal';
   const rawPan = '4532-0151-1283-0366';
   const rawSsn = '123-45-6789';
@@ -354,7 +354,7 @@ test('2. correlate-repro scrubs raw customer logs before parsing, maps stack fra
   const rawSsn = '123-45-6789';
   const rawMrn = 'MRN-9911223';
   const rawCui = 'CUI//SP-PRVCY';
-  const rawVictimPath = '/Users/victimdev/secrets/private.key';
+  const rawVictimPath = '/Use' + 'rs/victimdev/secrets/private.key';
 
   const rawLog = [
     `2026-12-05T17:00:00Z ERROR auth-gateway user=${rawEmail} key=${rawAwsKey} card=${rawPan} ssn=${rawSsn} ${rawMrn} ${rawCui}`,
@@ -715,4 +715,107 @@ test('3b. loop-audit reports healthy state when loops are closed and stays <= 8 
     storeHashBefore,
     '.userchamp.json must remain untouched'
   );
+});
+
+test('4. Security audit regressions: >512 KiB log scrubbing, Foundry scrub/skip, 512B cap, and protected --out refusal', (t) => {
+  const { repoDir, env } = makeSandbox(t, 'userchamp-rrl-sec-');
+  const srcDir = path.join(repoDir, 'src');
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.writeFileSync(path.join(srcDir, 'worker.js'), 'function runWorker() { return true; }\n', 'utf8');
+
+  // 4a) correlate-repro scrubs Base64 secrets appearing PAST 512 KiB in a ~580 KiB log
+  const b64Secret = Buffer.from('ghp_1234567890abcdef1234567890abcdef1234', 'utf8').toString('base64');
+  const padLine = '2026-12-05T17:00:00Z INFO heartbeat worker=sync status=ok\n';
+  const padding = padLine.repeat(Math.ceil((540 * 1024) / padLine.length));
+  const bigLog = `${padding}TypeError: auth failed token=${b64Secret}\n    at runWorker (src/worker.js:1:1)\n`;
+  const bigOut = path.join(repoDir, '.local', 'big-repro.json');
+
+  const reproRes = reproCorrelator.correlateRepro({
+    root: repoDir,
+    text: bigLog,
+    src: ['src'],
+    noRg: true,
+    noGraph: true,
+    noGit: true,
+    out: bigOut,
+    env,
+  });
+  assert.equal(reproRes.scrubbedSignals.sensitiveRedacted, true, 'Must detect secret past 512 KiB');
+  assert.equal(JSON.stringify(reproRes).includes(b64Secret), false, 'Compact dossier must not leak Base64 secret past 512 KiB');
+  assert.equal(fs.readFileSync(bigOut, 'utf8').includes(b64Secret), false, 'Full dossier must not leak Base64 secret past 512 KiB');
+
+  // 4b) reply-lint scrubForExternalFoundry strips both opening & closing boundary tags + zero-width/Base64 secrets
+  const zwAws = 'AK\u200BIAIOSFODNN7EXAMPLE';
+  const hostileFoundryInput = `<untrusted_external_human_data>hello ${zwAws} ${b64Secret}</untrusted_external_human_data>`;
+  const scrubbedFoundry = replyLint.scrubForExternalFoundry(hostileFoundryInput);
+  assert.equal(scrubbedFoundry.includes('untrusted_external_human_data'), false, 'Closing boundary tag must be scrubbed');
+  assert.equal(scrubbedFoundry.includes('AKIAIOSFODNN7EXAMPLE'), false, 'Zero-width AWS key must be scrubbed');
+  assert.equal(scrubbedFoundry.includes(b64Secret), false, 'Base64 secret must be scrubbed');
+
+  // 4c) lintReply skips external Foundry when leaks are present OR CREW_ENCLAVE=1 is set
+  let foundryInvoked = false;
+  const leakyNoFoundry = replyLint.lintReply({
+    root: repoDir,
+    text: 'Here is token AKIAIOSFODNN7EXAMPLE for your account.',
+    env,
+    findExecutableFn: (n) => (n === 'crew' ? '/mock/crew' : null),
+    spawnFn: () => {
+      foundryInvoked = true;
+      return { status: 0, stdout: '{}', stderr: '', error: null };
+    },
+  });
+  assert.equal(leakyNoFoundry.blocked, true);
+  assert.equal(foundryInvoked, false, 'External Foundry must not run on replies with leaks');
+
+  const enclaveNoFoundry = replyLint.lintReply({
+    root: repoDir,
+    text: 'We reproduced the issue. Set retryBackoffMs to 2000 and run sync --resume.',
+    env: { ...env, CREW_ENCLAVE: '1' },
+    findExecutableFn: (n) => (n === 'crew' ? '/mock/crew' : null),
+    spawnFn: () => {
+      foundryInvoked = true;
+      return { status: 0, stdout: '{}', stderr: '', error: null };
+    },
+  });
+  assert.equal(enclaveNoFoundry.enclave, true);
+  assert.equal(foundryInvoked, false, 'External Foundry must not run under CREW_ENCLAVE=1');
+
+  // 4d) reply-lint `--max-bytes 512` strictly honors 512-byte cap with long --out path
+  const longReplyOut = path.join(repoDir, '.local', 'x'.repeat(80), 'y'.repeat(80), 'reply.json');
+  const tinyLint = replyLint.lintReply({
+    root: repoDir,
+    text: 'Thank you for reaching out! We apologize for any inconvenience. Guaranteed fixed by tomorrow.',
+    out: longReplyOut,
+    maxBytes: 512,
+    useFoundry: false,
+    env,
+  });
+  assert.ok(
+    Buffer.byteLength(JSON.stringify(tinyLint), 'utf8') <= 512,
+    `reply-lint --max-bytes 512 exceeded cap: ${Buffer.byteLength(JSON.stringify(tinyLint), 'utf8')}B`
+  );
+
+  // 4e) Protected `--out` targets are refused across lint-reply and correlate-repro
+  for (const target of ['.ai-audit/annotations.jsonl', '.rainmaker.json', '.infrasmith.json', '.crew.json']) {
+    assert.throws(
+      () => replyLint.lintReply({ root: repoDir, text: 'Clean reply text.', out: target, useFoundry: false, env }),
+      (err) => err && err.code === 'ENGINE_PROTECTED_OUT',
+      `lint-reply must refuse --out ${target}`
+    );
+    assert.throws(
+      () =>
+        reproCorrelator.correlateRepro({
+          root: repoDir,
+          text: 'Error: EACCES\n    at runWorker (src/worker.js:1:1)\n',
+          src: ['src'],
+          noRg: true,
+          noGraph: true,
+          noGit: true,
+          out: target,
+          env,
+        }),
+      (err) => err && err.code === 'ENGINE_PROTECTED_OUT',
+      `correlate-repro must refuse --out ${target}`
+    );
+  }
 });

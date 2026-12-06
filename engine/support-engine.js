@@ -55,6 +55,8 @@ const {
   isSafeRepoRelativePath,
   sharedStoreFile,
   localStoreFile,
+  getProtectedStoreBasenames,
+  assertSafeEngineOutputPath,
 } = require('../hooks/store');
 
 const {
@@ -121,20 +123,7 @@ const CLOSED_TICKET_STATUSES = Object.freeze(
   new Set(['closed', 'loop_closed', 'resolved', 'done', 'fixed'])
 );
 
-const PROTECTED_STORE_BASENAMES = Object.freeze(
-  new Set([
-    USERCHAMP_FILE,
-    RAINMAKER_INBOX_FILE,
-    '.crew.json',
-    '.rainmaker.json',
-    '.propellerhead.json',
-    '.neckbeard.json',
-    '.edgelord.json',
-    '.storyteller.json',
-    '.hipster.json',
-    '.headhoncho.json',
-  ])
-);
+const PROTECTED_STORE_BASENAMES = Object.freeze(getProtectedStoreBasenames());
 
 const SECURITY_OR_LOSS_RE = /\b(?:security|breach|leak|data[-_ ]?loss|corruption|safe[-_ ]?gate|exfil|credential|compromise|pii)\b/i;
 const OUTAGE_OR_SPIKE_RE = /\b(?:outage|downtime|service[-_ ]?down|incident|spike|503|502|500|degraded)\b/i;
@@ -174,34 +163,14 @@ function truncateUtf8(value, maxBytes) {
   return out + ellipsis;
 }
 
-function assertSafeReportOutPath(outRaw, resolvedRoot) {
-  if (typeof outRaw !== 'string' || !outRaw.trim() || outRaw.includes('\0')) {
-    throw makeEngineError('ENGINE_INVALID_OUT', 'Invalid --out path: expected non-empty file path');
-  }
-  const resolvedOut = path.resolve(resolvedRoot, outRaw.trim());
-  assertNoSymlinksInAncestors(resolvedOut);
-  const existing = assertNotSymlinkIfExists(resolvedOut, 'output path');
-  if (existing && existing.isDirectory()) {
-    throw makeEngineError('ENGINE_INVALID_OUT', `Refused directory as --out path: ${outRaw}`);
-  }
-
-  // Never allow --out to overwrite protected Crew stores or anything inside `.ai-audit/`.
-  const base = path.basename(resolvedOut);
-  if (PROTECTED_STORE_BASENAMES.has(base)) {
-    throw makeEngineError(
-      'ENGINE_PROTECTED_OUT',
-      `Refused --out targeting protected Crew store file: ${base}`
-    );
-  }
-  const auditDir = path.join(resolvedRoot, '.ai-audit');
-  if (isPathWithin(auditDir, resolvedOut)) {
-    throw makeEngineError(
-      'ENGINE_PROTECTED_OUT',
-      'Refused --out targeting read-only .ai-audit/ directory'
-    );
-  }
-
-  return resolvedOut;
+function assertSafeReportOutPath(outRaw, resolvedRoot, env = process.env) {
+  return assertSafeEngineOutputPath(outRaw, resolvedRoot, {
+    env,
+    flagName: '--out',
+    label: 'output path',
+    invalidCode: 'ENGINE_INVALID_OUT',
+    protectedCode: 'ENGINE_PROTECTED_OUT',
+  });
 }
 
 function cloneJsonSafe(value) {
@@ -1231,7 +1200,7 @@ function runLoopAudit(options = {}) {
   let fullReportPath = null;
   if (needsReportWrite) {
     const resolvedOut = options.out
-      ? assertSafeReportOutPath(options.out, resolvedRoot)
+      ? assertSafeReportOutPath(options.out, resolvedRoot, env)
       : assertPathWithinRoot(resolvedRoot, DEFAULT_LOOP_AUDIT_REPORT_REL_PATH, 'loop-audit report path');
 
     const fullReport = {
@@ -1447,7 +1416,7 @@ function runDoctor(options = {}) {
   };
 
   if (options.out) {
-    const resolvedOut = assertSafeReportOutPath(options.out, resolvedRoot);
+    const resolvedOut = assertSafeReportOutPath(options.out, resolvedRoot, env);
     writeFileAtomicSafe(
       resolvedOut,
       `${JSON.stringify({ ...payload, generatedAt: new Date().toISOString() }, null, 2)}\n`,
@@ -1906,6 +1875,17 @@ async function runSupportEngine(argv = [], runtimeOptions = {}) {
 
   // 1. `datasets` delegates to `engine/datasets.js` + `formatBoundedJsonOutput`
   if (subcommand === 'datasets') {
+    try {
+      const preParsed = parseDatasetsArgs(subArgs);
+      if (preParsed && preParsed.out) {
+        assertSafeReportOutPath(preParsed.out, process.cwd(), env);
+      }
+    } catch (err) {
+      if (err && err.code === 'ENGINE_PROTECTED_OUT') {
+        return buildErrorResult(err.code, err.message || String(err), wantJsonGlobal, 1);
+      }
+      // Let runDatasetsCli report ordinary CLI parse errors
+    }
     const res = runDatasetsCli(subArgs, {
       env,
       crewConfigDir: runtimeOptions.crewConfigDir,
@@ -1950,7 +1930,7 @@ async function runSupportEngine(argv = [], runtimeOptions = {}) {
     try {
       const result = runKbDrift({
         ...opts,
-        enclave: opts.enclave || isEnclaveMode(undefined, env),
+        enclave: opts.enclave === true ? true : undefined,
         env,
         ...(runtimeOptions.spawnFn ? { spawnFn: runtimeOptions.spawnFn } : {}),
         ...(runtimeOptions.findExecutableFn ? { findExecutableFn: runtimeOptions.findExecutableFn } : {}),
@@ -2028,7 +2008,7 @@ async function runSupportEngine(argv = [], runtimeOptions = {}) {
     try {
       const runOpts = {
         ...opts,
-        enclave: opts.enclave || isEnclaveMode(undefined, env),
+        enclave: opts.enclave === true ? true : undefined,
         env,
         ...(runtimeOptions.spawnFn ? { spawnFn: runtimeOptions.spawnFn } : {}),
         ...(runtimeOptions.findExecutableFn ? { findExecutableFn: runtimeOptions.findExecutableFn } : {}),
@@ -2076,7 +2056,7 @@ async function runSupportEngine(argv = [], runtimeOptions = {}) {
     try {
       const runOpts = {
         ...opts,
-        enclave: opts.enclave || isEnclaveMode(undefined, env),
+        enclave: opts.enclave === true ? true : undefined,
         env,
         crewConfigDir: runtimeOptions.crewConfigDir,
         ...(runtimeOptions.spawnFn ? { spawnFn: runtimeOptions.spawnFn } : {}),
@@ -2187,7 +2167,17 @@ async function main(argv = process.argv.slice(2)) {
     process.stderr.write(`${res.stderr}\n`);
   }
   if (res.output) {
-    process.stdout.write(`${res.output}\n`);
+    let out = res.output;
+    if (res.isJson && Buffer.byteLength(`${out}\n`, 'utf8') > MAX_JSON_OUTPUT_BYTES) {
+      try {
+        out = formatBoundedJsonOutput(JSON.parse(out), {
+          maxBytes: MAX_JSON_OUTPUT_BYTES - 1,
+        });
+      } catch {
+        // Keep original output if not parseable JSON
+      }
+    }
+    process.stdout.write(`${out}\n`);
   }
   process.exit(res.exitCode);
 }

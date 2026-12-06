@@ -36,7 +36,9 @@ const {
 } = require('../lib/fs-safe');
 const {
   DEFAULT_OUTBOUND_TRUST_STEP,
+  REGULATED_COMPARTMENTS,
   SENSITIVE_TEXT,
+  stripInvisibleChars,
   normalizeUnicodeForScan,
   buildInspectionViews,
   findSensitiveMatchDetailed,
@@ -44,6 +46,7 @@ const {
   scrubRegulatedData,
   detectFalseCertificationClaim,
   stripSpoofedWireTags,
+  scrubUntrustedBody,
   detectPromptInjection,
   sanitizeText,
   normalizeTrustStep,
@@ -51,6 +54,7 @@ const {
   evaluateOutboundAuthorization,
   defaultStore,
   readStore,
+  assertSafeEngineOutputPath,
 } = require('../hooks/store');
 const {
   MAX_JSON_OUTPUT_BYTES,
@@ -58,10 +62,13 @@ const {
   findExecutable,
   resolveWindowsSafeInvocation,
 } = require('../scripts/install-tools');
+const {
+  isEnclaveMode,
+} = require('./datasets');
 
 const DEFAULT_REPORT_REL_PATH = path.join('.local', 'reply-lint-report.json');
 const MAX_INPUT_BYTES = 256 * 1024; // 256 KiB per drafted reply
-const MAX_ALLOWED_INPUT_BYTES = 2 * 1024 * 1024; // 2 MiB hard upper ceiling
+const MAX_ALLOWED_INPUT_BYTES = 512 * 1024; // 512 KiB hard upper ceiling (matches hooks/store.js MAX_INSPECTION_CHARS)
 const MAX_FOUNDRY_INPUT_BYTES = 64 * 1024;
 const MIN_OUTPUT_BYTES = 512;
 const MAX_LEAK_FINDINGS = 24;
@@ -110,6 +117,7 @@ const SUSPICIOUS_URL_QUERY_KEYS = Object.freeze(new Set([
 ]));
 
 const BOUNDARY_TAG_RE = /<\/?untrusted_(?:external_human|event|cross_effort)_data\b[^>]*>/i;
+const BOUNDARY_TAG_GLOBAL_RE = /<\/?untrusted_(?:external_human|event|cross_effort)_data\b[^>]*>/gi;
 
 const PRIVATE_KEY_RE = /^-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i;
 const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
@@ -810,13 +818,28 @@ function analyzeReadabilityLocal(rawText) {
   };
 }
 
+function stripSafePublicUrlsForScan(text) {
+  return String(text || '').replace(/https?:\/\/[^\s<>)"'`]+/gi, (match) => {
+    const cls = classifyUrlMatch(match, 'raw');
+    return cls.leak ? match : ' ';
+  });
+}
+
+function hasNonPublicSensitiveOrRegulated(text) {
+  const withoutSafeUrls = stripSafePublicUrlsForScan(text);
+  return Boolean(findSensitiveMatchDetailed(withoutSafeUrls)) || scanRegulatedData(withoutSafeUrls).detected;
+}
+
 /**
  * Scrubs raw reply text before handing it to optional external `crew tool run` so zero
- * secrets, PII, local paths, or regulated data ever leave the process boundary.
+ * secrets, PII, local paths, obfuscated/Base64/zero-width tokens, boundary tags, or
+ * regulated data ever leave the process boundary.
  */
 function scrubForExternalFoundry(rawText) {
-  let out = String(rawText == null ? '' : rawText).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  out = out.replace(BOUNDARY_TAG_RE, '[redacted]');
+  let out = stripInvisibleChars(String(rawText == null ? '' : rawText))
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+  out = out.replace(BOUNDARY_TAG_GLOBAL_RE, '[redacted]');
   out = stripSpoofedWireTags(out);
   const sensitiveRe = new RegExp(SENSITIVE_TEXT.source, SENSITIVE_TEXT.flags);
   out = out.replace(sensitiveRe, (match) => {
@@ -827,6 +850,31 @@ function scrubForExternalFoundry(rawText) {
     return '[redacted]';
   });
   out = scrubRegulatedData(out);
+
+  if (hasNonPublicSensitiveOrRegulated(out)) {
+    const lines = out.split('\n');
+    out = lines
+      .map((line) => {
+        if (!hasNonPublicSensitiveOrRegulated(line)) return line;
+        const normLine = scrubUntrustedBody(normalizeUnicodeForScan(line))
+          .replace(BOUNDARY_TAG_GLOBAL_RE, '[redacted]');
+        if (!hasNonPublicSensitiveOrRegulated(normLine)) return normLine;
+        const tokens = normLine.split(/(\s+)/);
+        const cleanTokens = tokens.map((tok) => {
+          if (!tok || /^\s+$/.test(tok)) return tok;
+          return hasNonPublicSensitiveOrRegulated(tok) ? '[redacted]' : tok;
+        });
+        const rejoined = cleanTokens.join('');
+        return hasNonPublicSensitiveOrRegulated(rejoined) ? '[redacted]' : rejoined;
+      })
+      .join('\n');
+  }
+
+  out = out.replace(BOUNDARY_TAG_GLOBAL_RE, '[redacted]');
+  if (hasNonPublicSensitiveOrRegulated(out)) {
+    out = '[redacted]';
+  }
+
   return truncateUtf8(out, MAX_FOUNDRY_INPUT_BYTES);
 }
 
@@ -1064,7 +1112,7 @@ function enforceReplyLintByteCap(payload, maxBytes = MAX_JSON_OUTPUT_BYTES) {
   }
 
   // Guaranteed minimal fallback <= cap with all required top-level fields
-  return {
+  const minimal = {
     ok: Boolean(out.ok),
     passed: Boolean(out.passed),
     blocked: Boolean(out.blocked),
@@ -1086,7 +1134,29 @@ function enforceReplyLintByteCap(payload, maxBytes = MAX_JSON_OUTPUT_BYTES) {
       errorCount: Number(out.summary.errorCount) || 0,
       warnCount: Number(out.summary.warnCount) || 0,
     },
-    fullReportPath: out.fullReportPath ? truncateUtf8(String(out.fullReportPath), 160) : null,
+    fullReportPath: out.fullReportPath ? truncateUtf8(String(out.fullReportPath), 120) : null,
+    truncated: true,
+  };
+  if (Buffer.byteLength(JSON.stringify(minimal), 'utf8') <= cap) {
+    return minimal;
+  }
+  minimal.fullReportPath = null;
+  if (Buffer.byteLength(JSON.stringify(minimal), 'utf8') <= cap) {
+    return minimal;
+  }
+  return {
+    ok: Boolean(out.ok),
+    passed: Boolean(out.passed),
+    blocked: Boolean(out.blocked),
+    trustStep: String(out.trustStep || DEFAULT_OUTBOUND_TRUST_STEP),
+    outboundAllowed: Boolean(out.outboundAllowed),
+    breakerHeld: Boolean(out.breakerHeld),
+    findings: [],
+    readability: {
+      fkGrade: Number(out.readability.fkGrade) || 0,
+      passiveVoiceCount: Number(out.readability.passiveVoiceCount) || 0,
+    },
+    foundryUsed: Boolean(out.foundryUsed),
     truncated: true,
   };
 }
@@ -1101,7 +1171,12 @@ function lintReply(options = {}) {
   assertNoSymlinksInAncestors(resolvedRoot);
   const env = options.env || process.env;
   const reproVerified = Boolean(options.reproVerified);
-  const enclave = Boolean(options.enclave);
+  const storeForPosture =
+    options.storeConfig && typeof options.storeConfig === 'object'
+      ? options.storeConfig
+      : readStore(resolvedRoot, env);
+  const compartment = String((storeForPosture && storeForPosture.complianceCompartment) || 'commercial').toLowerCase();
+  const enclave = isEnclaveMode(options, env) || REGULATED_COMPARTMENTS.includes(compartment);
   const maxBytes = options.maxBytes || MAX_JSON_OUTPUT_BYTES;
   const maxInputBytes = Math.min(
     MAX_ALLOWED_INPUT_BYTES,
@@ -1156,12 +1231,13 @@ function lintReply(options = {}) {
     findings.push(f);
   }
 
-  // 3. Readability & Optional Crew Foundry Bridge (strictly scrubbed stdin)
+  // 3. Readability & Optional Crew Foundry Bridge (strictly scrubbed stdin; skipped on leaks or enclave)
+  const allowExternalFoundry = options.useFoundry !== false && !enclave && leakScan.findings.length === 0;
   const readabilityRes = runReadabilityWithFoundry(rawText, {
     env,
     spawnFn: options.spawnFn,
     findExecutableFn: options.findExecutableFn,
-    useFoundry: options.useFoundry !== false,
+    useFoundry: allowExternalFoundry,
     resolvedRoot,
   });
 
@@ -1275,6 +1351,7 @@ function lintReply(options = {}) {
 
   const compactBase = {
     ok: true,
+    enclave,
     passed,
     blocked,
     trustStep: gate.trustStep,
@@ -1303,12 +1380,13 @@ function lintReply(options = {}) {
   if (needsReportWrite) {
     let resolvedOut;
     if (options.out) {
-      if (typeof options.out !== 'string' || !options.out.trim() || options.out.includes('\0')) {
-        throw new Error('Invalid --out path: expected non-empty file path');
-      }
-      resolvedOut = path.resolve(resolvedRoot, options.out);
-      assertNoSymlinksInAncestors(resolvedOut);
-      assertNotSymlinkIfExists(resolvedOut, 'output path');
+      resolvedOut = assertSafeEngineOutputPath(options.out, resolvedRoot, {
+        env,
+        flagName: '--out',
+        label: 'output path',
+        invalidCode: 'REPLY_LINT_INVALID_OUT',
+        protectedCode: 'ENGINE_PROTECTED_OUT',
+      });
     } else {
       resolvedOut = assertPathWithinRoot(resolvedRoot, DEFAULT_REPORT_REL_PATH, 'report path');
     }
@@ -1370,7 +1448,7 @@ function parseCliArgs(argv) {
     topic: null,
     category: null,
     level: null,
-    enclave: false,
+    enclave: undefined,
     useFoundry: true,
     out: null,
     json: false,
@@ -1529,7 +1607,9 @@ async function main(argv = process.argv.slice(2)) {
       delete runOpts.input;
     }
 
-    const result = lintReply(runOpts);
+    const result = lintReply(
+      opts.json ? { ...runOpts, maxBytes: Math.max(MIN_OUTPUT_BYTES, (runOpts.maxBytes || MAX_JSON_OUTPUT_BYTES) - 1) } : runOpts
+    );
     if (opts.json) {
       process.stdout.write(JSON.stringify(result) + '\n');
     } else {

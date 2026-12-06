@@ -26,8 +26,13 @@ const {
 } = require('../lib/fs-safe');
 const {
   DEFAULT_KB_PATHS,
+  REGULATED_COMPARTMENTS,
   readStore,
   detectFalseCertificationClaim,
+  normalizeUnicodeForScan,
+  scrubUntrustedBody,
+  sanitizeText,
+  assertSafeEngineOutputPath,
 } = require('../hooks/store');
 const {
   MAX_JSON_OUTPUT_BYTES,
@@ -35,6 +40,9 @@ const {
   findExecutable,
   resolveWindowsSafeInvocation,
 } = require('../scripts/install-tools');
+const {
+  isEnclaveMode,
+} = require('./datasets');
 
 const DEFAULT_REPORT_REL_PATH = path.join('.local', 'kb-drift-report.json');
 const MAX_KB_FILES = 500;
@@ -748,12 +756,13 @@ function extractErrorCodesFromLine(line, relFile, lineNum, errorBucket) {
  * file+line `INV-DC-10` copy-lock diagnostics.
  */
 function scanFalseCertClaims(content, relFile) {
-  const whole = detectFalseCertificationClaim(content);
+  const normalizedWhole = normalizeUnicodeForScan(String(content || ''));
+  const whole = detectFalseCertificationClaim(normalizedWhole);
   if (!whole.detected) return [];
   const hits = [];
   const lines = String(content || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   for (let idx = 0; idx < lines.length; idx++) {
-    const res = detectFalseCertificationClaim(lines[idx]);
+    const res = detectFalseCertificationClaim(normalizeUnicodeForScan(lines[idx]));
     if (!res.detected) continue;
     for (const match of res.matches) {
       hits.push({
@@ -1429,17 +1438,18 @@ function runLocalReadabilitySlopLint(kbDocs) {
  * when `crew` CLI is present, with seamless local deterministic fallback.
  */
 function runReadabilitySlopLint(kbDocs, options) {
-  const { env, spawnFn, findExecutableFn, useFoundry = true, resolvedRoot } = options;
+  const { env, spawnFn, findExecutableFn, useFoundry = true, enclave = false, resolvedRoot } = options;
   if (kbDocs.length === 0) {
     return { foundryUsed: false, fkGrade: 0, slopHitsCount: 0, slopHits: [] };
   }
 
-  const crewPath = useFoundry ? findExecutableFn('crew', env) : null;
+  const crewPath = useFoundry && !enclave ? findExecutableFn('crew', env) : null;
   if (crewPath) {
     const cleanEnv = scrubChildEnv(env);
     let combined = '';
     for (const doc of kbDocs) {
-      const next = `\n--- ${doc.relPath} ---\n${doc.content}\n`;
+      const scrubbedContent = scrubUntrustedBody(String(doc.content || ''));
+      const next = `\n--- ${doc.relPath} ---\n${scrubbedContent}\n`;
       if (Buffer.byteLength(combined + next, 'utf8') > MAX_FOUNDRY_INPUT_BYTES) break;
       combined += next;
     }
@@ -1460,9 +1470,19 @@ function runReadabilitySlopLint(kbDocs, options) {
         const parsed = JSON.parse(String(res.stdout).trim());
         if (parsed && typeof parsed === 'object') {
           const fk = Number(parsed.fkGrade ?? parsed.grade ?? parsed.fleschKincaidGrade ?? 0);
-          const hits = Array.isArray(parsed.slopHits || parsed.findings)
+          const rawHits = Array.isArray(parsed.slopHits || parsed.findings)
             ? (parsed.slopHits || parsed.findings).slice(0, 20)
             : [];
+          const hits = rawHits.map((h) => {
+            if (h && typeof h === 'object' && !Array.isArray(h)) {
+              return {
+                ...(h.file ? { file: sanitizeText(String(h.file), 120) } : {}),
+                rule: sanitizeText(String(h.rule || h.id || 'foundry-copy-lint'), 64) || 'foundry-copy-lint',
+                match: sanitizeText(String(h.match || h.phrase || h.message || ''), 120),
+              };
+            }
+            return { rule: 'foundry-copy-lint', match: sanitizeText(String(h || ''), 120) };
+          });
           return {
             foundryUsed: true,
             fkGrade: Number.isFinite(fk) ? Math.round(fk * 10) / 10 : 0,
@@ -1507,16 +1527,20 @@ function enforceKbDriftByteCap(payload, maxBytes = MAX_JSON_OUTPUT_BYTES) {
   const listKeys = ['driftedFlags', 'missingErrors', 'staleLabels', 'falseCertHits', 'brokenLinks'];
 
   // First shrink long per-item `files` arrays inside findings if present
+  let shrankFiles = false;
   for (const key of listKeys) {
     out[key] = out[key].map((item) => {
       if (item && typeof item === 'object' && Array.isArray(item.files) && item.files.length > 3) {
+        shrankFiles = true;
         return { ...item, files: item.files.slice(0, 3) };
       }
       return item;
     });
   }
-  if (measure() <= cap) {
+  if (shrankFiles) {
     out.truncated = true;
+  }
+  if (measure() <= cap) {
     return out;
   }
 
@@ -1566,10 +1590,27 @@ function enforceKbDriftByteCap(payload, maxBytes = MAX_JSON_OUTPUT_BYTES) {
     staleLabels: [],
     falseCertHits: [],
     brokenLinks: [],
-    fullReportPath: out.fullReportPath ? truncateUtf8(String(out.fullReportPath), 180) : null,
+    fullReportPath: out.fullReportPath ? truncateUtf8(String(out.fullReportPath), 120) : null,
     truncated: true,
   };
-  return minimal;
+  if (Buffer.byteLength(JSON.stringify(minimal), 'utf8') <= cap) {
+    return minimal;
+  }
+  minimal.fullReportPath = null;
+  if (Buffer.byteLength(JSON.stringify(minimal), 'utf8') <= cap) {
+    return minimal;
+  }
+  return {
+    ok: Boolean(out.ok),
+    summary: { clean: Boolean(out.summary.clean) },
+    driftedFlags: [],
+    missingErrors: [],
+    staleLabels: [],
+    falseCertHits: [],
+    brokenLinks: [],
+    fullReportPath: null,
+    truncated: true,
+  };
 }
 
 /**
@@ -1581,7 +1622,6 @@ function runKbDrift(options = {}) {
   const env = options.env || process.env;
   const spawnFn = options.spawnFn || spawnSync;
   const findExecutableFn = options.findExecutableFn || findExecutable;
-  const enclave = Boolean(options.enclave);
   const checkLinks = Boolean(options.checkLinks);
   const offline = Boolean(options.offline);
   const preferPureNode = Boolean(options.preferPureNode || options.noRg);
@@ -1593,6 +1633,9 @@ function runKbDrift(options = {}) {
     env,
   });
   const resolvedRoot = kbResolution.root;
+  const storeCfg = readStore(resolvedRoot, env);
+  const complianceCompartment = String((storeCfg && storeCfg.complianceCompartment) || 'commercial').toLowerCase();
+  const enclave = isEnclaveMode(options, env) || REGULATED_COMPARTMENTS.includes(complianceCompartment);
   const srcResolution = resolveSourceRoots(resolvedRoot, options.src);
 
   const warnings = kbResolution.warnings.slice();
@@ -1727,6 +1770,7 @@ function runKbDrift(options = {}) {
     spawnFn,
     findExecutableFn,
     useFoundry: options.useFoundry !== false,
+    enclave,
     resolvedRoot,
   });
 
@@ -1741,12 +1785,13 @@ function runKbDrift(options = {}) {
   if (options.writeReport !== false) {
     let resolvedOut;
     if (options.out) {
-      if (typeof options.out !== 'string' || !options.out.trim() || options.out.includes('\0')) {
-        throw new Error('Invalid --out path: expected non-empty file path');
-      }
-      resolvedOut = path.resolve(resolvedRoot, options.out);
-      assertNoSymlinksInAncestors(resolvedOut);
-      assertNotSymlinkIfExists(resolvedOut, 'output path');
+      resolvedOut = assertSafeEngineOutputPath(options.out, resolvedRoot, {
+        env,
+        flagName: '--out',
+        label: 'output path',
+        invalidCode: 'KB_DRIFT_INVALID_OUT',
+        protectedCode: 'ENGINE_PROTECTED_OUT',
+      });
     } else {
       resolvedOut = assertPathWithinRoot(resolvedRoot, DEFAULT_REPORT_REL_PATH, 'report path');
     }
@@ -1842,7 +1887,7 @@ function parseCliArgs(argv) {
     src: null,
     checkLinks: false,
     offline: false,
-    enclave: false,
+    enclave: undefined,
     noRg: false,
     out: null,
     json: false,
@@ -1945,7 +1990,7 @@ function main(argv = process.argv.slice(2)) {
   } catch (err) {
     const msg = String(err && err.message ? err.message : err);
     if (argv.includes('--json')) {
-      process.stdout.write(JSON.stringify({ ok: false, error: msg }) + '\n');
+      process.stdout.write(JSON.stringify({ ok: false, error: truncateUtf8(msg, 512) }) + '\n');
     } else {
       process.stderr.write(`Error: ${msg}\n`);
     }
@@ -1958,7 +2003,9 @@ function main(argv = process.argv.slice(2)) {
   }
 
   try {
-    const result = runKbDrift(opts);
+    const result = runKbDrift(
+      opts.json ? { ...opts, maxBytes: Math.max(MIN_OUTPUT_BYTES, (opts.maxBytes || MAX_JSON_OUTPUT_BYTES) - 1) } : opts
+    );
     if (opts.json) {
       process.stdout.write(JSON.stringify(result) + '\n');
     } else {

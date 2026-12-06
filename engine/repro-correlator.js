@@ -53,6 +53,7 @@ const {
   sanitizeText,
   isSafeRepoRelativePath,
   readVibesContext,
+  assertSafeEngineOutputPath,
 } = store;
 const {
   MAX_JSON_OUTPUT_BYTES,
@@ -61,6 +62,7 @@ const {
   resolveWindowsSafeInvocation,
 } = require('../scripts/install-tools');
 const {
+  isEnclaveMode,
   queryDataset,
 } = require('./datasets');
 const {
@@ -275,26 +277,48 @@ function isPureBase64LikeLine(line) {
   return /^[A-Za-z0-9+/_-]+={0,2}$/.test(trimmed);
 }
 
-/**
- * Scrubs raw untrusted customer log/stack-trace text through `hooks/store.js` BEFORE
- * extracting stack frames, exception names, symbols, or error codes.
- *
- * Guarantees post-condition:
- *   `findSensitiveMatchDetailed(scrubbedText) === null && !scanRegulatedData(scrubbedText).detected`
- * without ever retaining or echoing raw sensitive substrings in metadata.
- */
-function scrubRawLogText(rawText, options = {}) {
-  const source = options.source || 'customer-log';
-  const rawStr = String(rawText == null ? '' : rawText);
-  const inputBytes = Buffer.byteLength(rawStr, 'utf8');
+const SCRUB_CHUNK_CHARS = 256 * 1024; // Strictly <= hooks/store.js MAX_INSPECTION_CHARS (512 KiB)
 
-  // Inspect raw input strictly for boolean/domain/signal-name metadata (NEVER retain raw matches)
-  const rawSensitive = findSensitiveMatchDetailed(rawStr);
-  const rawRegulated = scanRegulatedData(rawStr);
-  const rawInjection = detectPromptInjection(rawStr);
+function splitIntoScrubChunks(text, maxChars = SCRUB_CHUNK_CHARS) {
+  if (text.length <= maxChars) return [text];
+  const chunks = [];
+  const lines = text.split('\n');
+  let bucket = [];
+  let bucketLen = 0;
+  const flush = () => {
+    if (bucket.length > 0) {
+      chunks.push(bucket.join('\n'));
+      bucket = [];
+      bucketLen = 0;
+    }
+  };
+  for (const line of lines) {
+    if (line.length > maxChars) {
+      flush();
+      for (let off = 0; off < line.length; off += maxChars) {
+        chunks.push(line.slice(off, off + maxChars));
+      }
+      continue;
+    }
+    const added = bucket.length === 0 ? line.length : line.length + 1;
+    if (bucketLen + added > maxChars) {
+      flush();
+    }
+    bucket.push(line);
+    bucketLen += bucket.length === 1 ? line.length : line.length + 1;
+  }
+  flush();
+  return chunks;
+}
+
+function scrubLogChunk(chunkStr, source) {
+  // Inspect raw chunk strictly for boolean/domain/signal-name metadata (NEVER retain raw matches)
+  const rawSensitive = findSensitiveMatchDetailed(chunkStr);
+  const rawRegulated = scanRegulatedData(chunkStr);
+  const rawInjection = detectPromptInjection(chunkStr);
 
   // Strip invisible obfuscation characters first so zero-width/bidi tricks cannot evade scrubbers
-  const deInvis = stripInvisibleChars(rawStr);
+  const deInvis = stripInvisibleChars(chunkStr);
   let scrubbed = runStoreScrub(deInvis, source);
 
   const stillFlagged = (text) =>
@@ -331,22 +355,67 @@ function scrubRawLogText(rawText, options = {}) {
 
   scrubbed = stripSpoofedWireTags(scrubbed).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 
-  // Final defense-in-depth post-condition check
+  // Final defense-in-depth post-condition check for this chunk
   if (stillFlagged(scrubbed)) {
     scrubbed = '[redacted]';
   }
 
+  return {
+    text: scrubbed,
+    sensitiveRedacted: Boolean(rawSensitive),
+    regulatedDetected: rawRegulated.detected,
+    regulatedDomains: rawRegulated.domains,
+    promptInjectionDetected: rawInjection.detected,
+    promptInjectionSignals: rawInjection.signals,
+  };
+}
+
+/**
+ * Scrubs raw untrusted customer log/stack-trace text through `hooks/store.js` BEFORE
+ * extracting stack frames, exception names, symbols, or error codes.
+ *
+ * Chunks inputs > 256 KiB along line boundaries so `hooks/store.js` `MAX_INSPECTION_CHARS`
+ * (512 KiB) never truncates obfuscated/Base64/regulated data in large logs.
+ */
+function scrubRawLogText(rawText, options = {}) {
+  const source = options.source || 'customer-log';
+  const rawStr = String(rawText == null ? '' : rawText).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const inputBytes = Buffer.byteLength(rawStr, 'utf8');
+
+  const chunks = splitIntoScrubChunks(rawStr, SCRUB_CHUNK_CHARS);
+  const scrubbedParts = [];
+  let sensitiveRedacted = false;
+  let regulatedDetected = false;
+  const regulatedDomainsSet = new Set();
+  let promptInjectionDetected = false;
+  const promptInjectionSignalsSet = new Set();
+
+  for (const chunk of chunks) {
+    const res = scrubLogChunk(chunk, source);
+    scrubbedParts.push(res.text);
+    if (res.sensitiveRedacted) sensitiveRedacted = true;
+    if (res.regulatedDetected) {
+      regulatedDetected = true;
+      for (const d of res.regulatedDomains) regulatedDomainsSet.add(d);
+    }
+    if (res.promptInjectionDetected) {
+      promptInjectionDetected = true;
+      for (const s of res.promptInjectionSignals) promptInjectionSignalsSet.add(s);
+    }
+  }
+
+  const scrubbed = scrubbedParts.join('\n');
   const lineCount = scrubbed ? scrubbed.split('\n').length : 0;
 
   return {
     text: scrubbed,
     inputBytes,
     lineCount,
-    sensitiveRedacted: Boolean(rawSensitive),
-    regulatedDetected: rawRegulated.detected,
-    regulatedDomains: rawRegulated.domains.slice(),
-    promptInjectionDetected: rawInjection.detected,
-    promptInjectionSignals: rawInjection.signals.slice(),
+    sensitiveRedacted,
+    regulatedDetected,
+    regulatedDomains: [...regulatedDomainsSet],
+    promptInjectionDetected,
+    promptInjectionSignals: [...promptInjectionSignalsSet],
   };
 }
 
@@ -2095,7 +2164,7 @@ function correlateRepro(options = {}) {
   const env = options.env || process.env;
   const spawnFn = options.spawnFn || spawnSync;
   const findExecutableFn = options.findExecutableFn || findExecutable;
-  const enclave = Boolean(options.enclave);
+  const enclave = isEnclaveMode(options, env);
   const preferPureNode = Boolean(options.preferPureNode || options.noRg);
   const noGraph = Boolean(options.noGraph);
   const noGit = Boolean(options.noGit);
@@ -2225,12 +2294,13 @@ function correlateRepro(options = {}) {
   if (needsReportWrite) {
     let resolvedOut;
     if (options.out) {
-      if (typeof options.out !== 'string' || !options.out.trim() || options.out.includes('\0')) {
-        throw makeReproError('REPRO_INVALID_OUT', 'Invalid --out path: expected non-empty file path');
-      }
-      resolvedOut = path.resolve(resolvedRoot, options.out);
-      assertNoSymlinksInAncestors(resolvedOut);
-      assertNotSymlinkIfExists(resolvedOut, 'output path');
+      resolvedOut = assertSafeEngineOutputPath(options.out, resolvedRoot, {
+        env,
+        flagName: '--out',
+        label: 'output path',
+        invalidCode: 'REPRO_INVALID_OUT',
+        protectedCode: 'ENGINE_PROTECTED_OUT',
+      });
     } else {
       resolvedOut = assertPathWithinRoot(resolvedRoot, DEFAULT_REPORT_REL_PATH, 'report path');
     }
@@ -2292,7 +2362,7 @@ function parseCliArgs(argv) {
     root: process.cwd(),
     log: null,
     src: null,
-    enclave: false,
+    enclave: undefined,
     noRg: false,
     noGraph: false,
     noGit: false,
@@ -2439,7 +2509,9 @@ async function main(argv = process.argv.slice(2)) {
       delete runOpts.log;
     }
 
-    const result = correlateRepro(runOpts);
+    const result = correlateRepro(
+      opts.json ? { ...runOpts, maxBytes: Math.max(MIN_OUTPUT_BYTES, (runOpts.maxBytes || MAX_JSON_OUTPUT_BYTES) - 1) } : runOpts
+    );
     if (opts.json) {
       process.stdout.write(JSON.stringify(result) + '\n');
     } else {

@@ -18,6 +18,11 @@ const {
   defaultPersona,
   writeAtomic,
 } = require('./lib');
+const {
+  assertNoSymlinksInAncestors,
+  assertNotSymlinkIfExists,
+  isPathWithin,
+} = require('../lib/fs-safe');
 
 const USERCHAMP_FILE = '.userchamp.json';
 const RAINMAKER_INBOX_FILE = '.rainmaker-inbox.jsonl';
@@ -1411,11 +1416,15 @@ function appendDeduplicatedInboxProposal(root = process.cwd(), proposal = {}) {
   }
 
   const key = normalizeDedupeKey(from, boundary, summary);
+  const clusterKey = proposal.clusterKey ? sanitizeText(String(proposal.clusterKey), 80) : '';
   const existing = readInbox(root);
   for (const row of existing) {
     const rowStatus = String(row.status || 'pending').toLowerCase();
     if (rowStatus !== 'pending' && rowStatus !== 'proposed' && rowStatus !== 'approved') {
       continue;
+    }
+    if (clusterKey && row.kind === kind && row.clusterKey === clusterKey) {
+      return { appended: false, duplicate: true, record: row };
     }
     const rowKey = normalizeDedupeKey(row.from, row.boundary, row.summary || row.title || '');
     if (rowKey === key) {
@@ -1441,6 +1450,7 @@ function appendDeduplicatedInboxProposal(root = process.cwd(), proposal = {}) {
     urgency: Math.min(10, Math.max(1, Number(proposal.urgency) || (isSafeGate ? 10 : 7))),
     reproVerified: Boolean(proposal.reproVerified || isSafeGate),
     ...(proposal.ticketCount !== undefined ? { ticketCount: Math.max(1, Math.floor(Number(proposal.ticketCount) || 1)) } : {}),
+    ...(clusterKey ? { clusterKey } : {}),
     ...(proposal.postmortemRoute ? { postmortemRoute: sanitizeText(String(proposal.postmortemRoute), 32) } : {}),
     ...(isSafeGate ? { isSafeGateFailure: true } : {}),
     status: 'pending',
@@ -1768,6 +1778,67 @@ function formatStoreDigest(root = process.cwd(), env = process.env, options = {}
   return out;
 }
 
+function getProtectedStoreBasenames(env = process.env) {
+  const names = new Set([USERCHAMP_FILE, RAINMAKER_INBOX_FILE, '.crew.json']);
+  if (CREW_STORE_FILES && typeof CREW_STORE_FILES === 'object') {
+    for (const file of Object.values(CREW_STORE_FILES)) {
+      if (typeof file === 'string' && file.trim()) names.add(path.basename(file.trim()));
+    }
+  }
+  const dynamic = getCrewStoreFiles(env);
+  if (dynamic && typeof dynamic === 'object') {
+    for (const file of Object.values(dynamic)) {
+      if (typeof file === 'string' && file.trim()) names.add(path.basename(file.trim()));
+    }
+  }
+  return names;
+}
+
+function assertSafeEngineOutputPath(outRaw, resolvedRoot, options = {}) {
+  const flagName = options.flagName || '--out';
+  const label = options.label || 'output path';
+  const invalidCode = options.invalidCode || 'ENGINE_INVALID_OUT';
+  const protectedCode = options.protectedCode || 'ENGINE_PROTECTED_OUT';
+  const env = options.env || process.env;
+
+  const makeErr = (code, msg) => {
+    const err = new Error(msg);
+    err.code = code;
+    return err;
+  };
+
+  if (typeof outRaw !== 'string' || !outRaw.trim() || outRaw.includes('\0')) {
+    throw makeErr(invalidCode, `Invalid ${flagName} path: expected non-empty file path`);
+  }
+  const resolvedOut = path.resolve(resolvedRoot, outRaw.trim());
+  assertNoSymlinksInAncestors(resolvedOut);
+  const existing = assertNotSymlinkIfExists(resolvedOut, label);
+  if (existing && existing.isDirectory()) {
+    throw makeErr(invalidCode, `Refused directory as ${flagName} path: ${outRaw}`);
+  }
+
+  const protectedBasenames = getProtectedStoreBasenames(env);
+  const base = path.basename(resolvedOut);
+  if (protectedBasenames.has(base)) {
+    throw makeErr(
+      protectedCode,
+      `Refused ${flagName} targeting protected Crew store file: ${base}`
+    );
+  }
+
+  for (const protectedDir of ['.ai-audit', '.crew', '.maestro']) {
+    const dirAbs = path.join(resolvedRoot, protectedDir);
+    if (isPathWithin(dirAbs, resolvedOut)) {
+      throw makeErr(
+        protectedCode,
+        `Refused ${flagName} targeting protected directory: ${protectedDir}/`
+      );
+    }
+  }
+
+  return resolvedOut;
+}
+
 module.exports = {
   USERCHAMP_FILE,
   RAINMAKER_INBOX_FILE,
@@ -1799,6 +1870,7 @@ module.exports = {
   scrubRegulatedData,
   detectFalseCertificationClaim,
   stripSpoofedWireTags,
+  scrubUntrustedBody,
   wrapUntrustedExternalHumanData,
   wrapUntrustedCrossEffortData,
   detectPromptInjection,
@@ -1814,6 +1886,8 @@ module.exports = {
   sanitizeStore,
   checkUserchampJson,
   checkCrewStoreJson,
+  getProtectedStoreBasenames,
+  assertSafeEngineOutputPath,
   localStoreFile,
   sharedStoreFile,
   readStore,
