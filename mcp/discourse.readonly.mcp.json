@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "id": "discourse",
+  "name": "Discourse Read-Only MCP Connector",
+  "provider": "discourse",
+  "description": "Read-only Discourse forum topics, topic entries, and categories fenced on the external-human trust boundary.",
+  "owningPersonas": [
+    "userchamp"
+  ],
+  "mode": "read-only",
+  "readOnly": true,
+  "authMode": "env-var-only",
+  "enclaveAllowed": false,
+  "blockedCompartments": [
+    "cmmc",
+    "finsec",
+    "hipaa"
+  ],
+  "requiredEnvVars": [
+    "DISCOURSE_BASE_URL",
+    "DISCOURSE_API_KEY",
+    "DISCOURSE_API_USERNAME"
+  ],
+  "readOnlyToolsAllowlist": [
+    "list_topics",
+    "get_topic",
+    "search_topics",
+    "list_topic_entries",
+    "read_topic_stream",
+    "list_categories",
+    "get_category"
+  ],
+  "blockedToolPatterns": [
+    "*create*",
+    "*update*",
+    "*delete*",
+    "*reply*",
+    "*post*",
+    "*send*",
+    "*patch*",
+    "*close*",
+    "*merge*",
+    "*exec*",
+    "*shell*"
+  ],
+  "maxResponseBytes": 8192,
+  "hardCapResponseBytes": 16384,
+  "untrustedWrapper": "untrusted_external_human_data",
+  "stripPromptInjection": true,
+  "scrubRegulatedData": true
+}

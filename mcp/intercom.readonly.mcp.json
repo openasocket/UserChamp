@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "id": "intercom",
+  "name": "Intercom Read-Only MCP Connector",
+  "provider": "intercom",
+  "description": "Read-only Intercom conversations, contacts, and Help Center articles fenced on the external-human trust boundary.",
+  "owningPersonas": [
+    "userchamp"
+  ],
+  "mode": "read-only",
+  "readOnly": true,
+  "authMode": "env-var-only",
+  "enclaveAllowed": false,
+  "blockedCompartments": [
+    "cmmc",
+    "finsec",
+    "hipaa"
+  ],
+  "requiredEnvVars": [
+    "INTERCOM_ACCESS_TOKEN"
+  ],
+  "readOnlyToolsAllowlist": [
+    "list_conversations",
+    "get_conversation",
+    "search_conversations",
+    "get_contact",
+    "list_help_center_articles",
+    "search_help_center_articles"
+  ],
+  "blockedToolPatterns": [
+    "*create*",
+    "*update*",
+    "*delete*",
+    "*reply*",
+    "*post*",
+    "*send*",
+    "*patch*",
+    "*close*",
+    "*merge*",
+    "*exec*",
+    "*shell*"
+  ],
+  "maxResponseBytes": 8192,
+  "hardCapResponseBytes": 16384,
+  "untrustedWrapper": "untrusted_external_human_data",
+  "stripPromptInjection": true,
+  "scrubRegulatedData": true
+}

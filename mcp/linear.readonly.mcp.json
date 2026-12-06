@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "id": "linear",
+  "name": "Linear Read-Only MCP Connector",
+  "provider": "linear",
+  "description": "Read-only Linear issues, comments, projects, and teams for verified bug triage and closed-loop status correlation.",
+  "owningPersonas": [
+    "userchamp"
+  ],
+  "mode": "read-only",
+  "readOnly": true,
+  "authMode": "env-var-only",
+  "enclaveAllowed": false,
+  "blockedCompartments": [
+    "cmmc",
+    "finsec",
+    "hipaa"
+  ],
+  "requiredEnvVars": [
+    "LINEAR_API_KEY"
+  ],
+  "readOnlyToolsAllowlist": [
+    "list_issues",
+    "get_issue",
+    "search_issues",
+    "list_issue_comments",
+    "list_projects",
+    "get_project",
+    "list_teams"
+  ],
+  "blockedToolPatterns": [
+    "*create*",
+    "*update*",
+    "*delete*",
+    "*reply*",
+    "*post*",
+    "*send*",
+    "*patch*",
+    "*close*",
+    "*merge*",
+    "*exec*",
+    "*shell*"
+  ],
+  "maxResponseBytes": 8192,
+  "hardCapResponseBytes": 16384,
+  "untrustedWrapper": "untrusted_external_human_data",
+  "stripPromptInjection": true,
+  "scrubRegulatedData": true
+}

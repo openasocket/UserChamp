@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "id": "github-issues",
+  "name": "GitHub Issues Read-Only MCP Connector",
+  "provider": "github",
+  "description": "Read-only GitHub repository issues, comments, labels, and releases for repro verification and customer unblock correlation.",
+  "owningPersonas": [
+    "userchamp"
+  ],
+  "mode": "read-only",
+  "readOnly": true,
+  "authMode": "env-var-only",
+  "enclaveAllowed": false,
+  "blockedCompartments": [
+    "cmmc",
+    "finsec",
+    "hipaa"
+  ],
+  "requiredEnvVars": [
+    "GITHUB_TOKEN",
+    "GITHUB_REPO"
+  ],
+  "readOnlyToolsAllowlist": [
+    "list_issues",
+    "get_issue",
+    "search_issues",
+    "list_issue_comments",
+    "list_labels",
+    "list_releases",
+    "get_release"
+  ],
+  "blockedToolPatterns": [
+    "*create*",
+    "*update*",
+    "*delete*",
+    "*reply*",
+    "*post*",
+    "*send*",
+    "*patch*",
+    "*close*",
+    "*merge*",
+    "*exec*",
+    "*shell*"
+  ],
+  "maxResponseBytes": 8192,
+  "hardCapResponseBytes": 16384,
+  "untrustedWrapper": "untrusted_external_human_data",
+  "stripPromptInjection": true,
+  "scrubRegulatedData": true
+}

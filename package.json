@@ -33,6 +33,7 @@
     "skills/",
     "hooks/",
     "engine/",
+    "mcp/",
     "lib/",
     "scripts/",
     "assets/*.svg",

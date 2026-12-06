@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "id": "discord",
+  "name": "Discord Read-Only MCP Connector",
+  "provider": "discord",
+  "description": "Read-only Discord community channels, threads, and messages fenced on the external-human trust boundary.",
+  "owningPersonas": [
+    "userchamp"
+  ],
+  "mode": "read-only",
+  "readOnly": true,
+  "authMode": "env-var-only",
+  "enclaveAllowed": false,
+  "blockedCompartments": [
+    "cmmc",
+    "finsec",
+    "hipaa"
+  ],
+  "requiredEnvVars": [
+    "DISCORD_BOT_TOKEN",
+    "DISCORD_GUILD_ID"
+  ],
+  "readOnlyToolsAllowlist": [
+    "list_channels",
+    "get_channel",
+    "list_channel_messages",
+    "read_channel_messages",
+    "search_guild_messages",
+    "list_threads",
+    "get_thread"
+  ],
+  "blockedToolPatterns": [
+    "*create*",
+    "*update*",
+    "*delete*",
+    "*reply*",
+    "*post*",
+    "*send*",
+    "*patch*",
+    "*close*",
+    "*merge*",
+    "*exec*",
+    "*shell*"
+  ],
+  "maxResponseBytes": 8192,
+  "hardCapResponseBytes": 16384,
+  "untrustedWrapper": "untrusted_external_human_data",
+  "stripPromptInjection": true,
+  "scrubRegulatedData": true
+}

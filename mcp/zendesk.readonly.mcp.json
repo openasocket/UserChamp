@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "id": "zendesk",
+  "name": "Zendesk Read-Only MCP Connector",
+  "provider": "zendesk",
+  "description": "Read-only Zendesk Support tickets, ticket comments, organizations, and Help Center articles fenced on the external-human trust boundary.",
+  "owningPersonas": [
+    "userchamp"
+  ],
+  "mode": "read-only",
+  "readOnly": true,
+  "authMode": "env-var-only",
+  "enclaveAllowed": false,
+  "blockedCompartments": [
+    "cmmc",
+    "finsec",
+    "hipaa"
+  ],
+  "requiredEnvVars": [
+    "ZENDESK_SUBDOMAIN",
+    "ZENDESK_EMAIL",
+    "ZENDESK_API_TOKEN"
+  ],
+  "readOnlyToolsAllowlist": [
+    "list_tickets",
+    "get_ticket",
+    "search_tickets",
+    "list_ticket_comments",
+    "get_organization",
+    "list_help_center_articles",
+    "search_help_center_articles"
+  ],
+  "blockedToolPatterns": [
+    "*create*",
+    "*update*",
+    "*delete*",
+    "*reply*",
+    "*post*",
+    "*send*",
+    "*patch*",
+    "*close*",
+    "*merge*",
+    "*exec*",
+    "*shell*"
+  ],
+  "maxResponseBytes": 8192,
+  "hardCapResponseBytes": 16384,
+  "untrustedWrapper": "untrusted_external_human_data",
+  "stripPromptInjection": true,
+  "scrubRegulatedData": true
+}
