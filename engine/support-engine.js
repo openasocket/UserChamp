@@ -2137,14 +2137,14 @@ async function runSupportEngine(argv = [], runtimeOptions = {}) {
 
   // 7. `mcp` (read-only MCP connector templates, INV-16 validation & untrusted payload fencing)
   if (subcommand === 'mcp') {
-    let parsedMaxBytes = MAX_JSON_OUTPUT_BYTES;
+    let parsedMaxBytes = MAX_JSON_OUTPUT_BYTES - 1;
     try {
       const preParsed = parseMcpArgs(subArgs);
       if (preParsed && preParsed.help) {
         return { exitCode: 0, isJson: false, output: formatSubcommandHelp('mcp') };
       }
       if (preParsed && preParsed.maxBytesSpecified) {
-        parsedMaxBytes = Math.min(MAX_JSON_OUTPUT_BYTES, preParsed.maxBytes);
+        parsedMaxBytes = Math.min(MAX_JSON_OUTPUT_BYTES, preParsed.maxBytes) - 1;
       }
     } catch {
       // Let runMcpCli emit structured CLI parse errors

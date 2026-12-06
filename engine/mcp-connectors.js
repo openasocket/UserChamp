@@ -37,14 +37,17 @@ const {
   ALLOWED_COMPARTMENTS,
   REGULATED_COMPARTMENTS,
   SENSITIVE_TEXT,
+  USERCHAMP_FILE,
   stripInvisibleChars,
+  normalizeUnicodeForScan,
   findSensitiveMatchDetailed,
   scanRegulatedData,
   scrubUntrustedBody,
   wrapUntrustedExternalHumanData,
   detectPromptInjection,
   stripSpoofedWireTags,
-  readStore,
+  sharedStoreFile,
+  localStoreFile,
 } = require('../hooks/store');
 
 const { findSecret } = require('../hooks/guard');
@@ -56,8 +59,10 @@ const TEMPLATE_FILE_SUFFIX = '.readonly.mcp.json';
 const DEFAULT_MAX_FENCE_BYTES = 8192;
 const HARD_MAX_FENCE_BYTES = 16384;
 const MIN_FENCE_BYTES = 256;
+const MIN_JSON_CLI_BYTES = 512;
 const MAX_TEMPLATE_FILE_BYTES = 64 * 1024;
 const MAX_RAW_PAYLOAD_BYTES = 512 * 1024;
+const MAX_STORE_READ_BYTES = 2 * 1024 * 1024;
 
 const ENV_VAR_NAME_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const ENV_VAR_REF_RE = /^\$(?:[A-Z][A-Z0-9_]{1,63}|\{[A-Z][A-Z0-9_]{1,63}\})$/;
@@ -73,6 +78,7 @@ const MUTATING_VERBS = Object.freeze([
   'close',
   'merge',
   'exec',
+  'execute',
   'shell',
   'write',
   'edit',
@@ -80,7 +86,52 @@ const MUTATING_VERBS = Object.freeze([
   'destroy',
   'drop',
   'mutate',
+  'modify',
+  'upsert',
   'put',
+  'set',
+  'add',
+  'publish',
+  'unpublish',
+  'admin',
+  'revoke',
+  'approve',
+  'submit',
+  'invoke',
+  'trigger',
+  'purge',
+  'overwrite',
+  'reset',
+  'grant',
+  'deny',
+  'lock',
+  'unlock',
+  'transfer',
+  'cancel',
+  'refund',
+  'charge',
+  'deploy',
+  'restart',
+  'stop',
+  'kill',
+  'install',
+  'uninstall',
+  'upload',
+  'import',
+  'clear',
+  'flush',
+  'truncate',
+  'enable',
+  'disable',
+  'toggle',
+  'rotate',
+  'invite',
+  'mute',
+  'unban',
+  'escalate',
+  'resolve',
+  'rename',
+  'move',
   'bash',
   'cmd',
   'powershell',
@@ -94,6 +145,37 @@ const MUTATING_VERBS = Object.freeze([
   'reopen',
 ]);
 const MUTATING_VERBS_SET = new Set(MUTATING_VERBS);
+
+const DEFAULT_BLOCKED_TOOL_PATTERNS = Object.freeze([
+  '*create*',
+  '*update*',
+  '*delete*',
+  '*reply*',
+  '*post*',
+  '*send*',
+  '*patch*',
+  '*close*',
+  '*merge*',
+  '*exec*',
+  '*shell*',
+  '*write*',
+  '*remove*',
+  '*destroy*',
+  '*mutate*',
+  '*modify*',
+  '*upsert*',
+  '*publish*',
+  '*revoke*',
+  '*purge*',
+  '*overwrite*',
+  '*admin*',
+  '*approve*',
+  '*submit*',
+  '*invoke*',
+  '*trigger*',
+  '*reset*',
+  '*grant*',
+]);
 
 const READ_ONLY_VERBS = Object.freeze([
   'list',
@@ -147,15 +229,19 @@ const NON_SECRET_METADATA_KEYS = new Set([
 ]);
 
 const AUTH_HEADER_LITERAL_RE =
-  /\b(?:Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}|\bCookie\s*:\s*[^\r\n;]{6,}/i;
+  /\b(?:Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}|\b(?:Set-)?Cookie\s*:\s*[^\r\n]{6,}/i;
+const AUTH_HEADER_LITERAL_GLOBAL_RE =
+  /\b(?:Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}|\b(?:Set-)?Cookie\s*:\s*[^\r\n]{6,}/gi;
 
 const GENERIC_LITERAL_ASSIGN_RE =
   /\b(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|bot[_-]?token)\b(\s*[:=]\s*)(["'`])([^"'`\s]{8,})\3/gi;
+const UNQUOTED_SECRET_ASSIGN_RE =
+  /\b(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|bot[_-]?token)\b(\s*[:=]\s*)([^\s"'`,;]{8,})/gi;
 
 const OPENAI_SECRET_RE =
   /\bsk-(?:(?:proj|svcacct|admin)-)?[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]+/g;
 
-const BASE64_TOKEN_RE = /[A-Za-z0-9+/_-]{20,}={0,2}/g;
+const BASE64_TOKEN_RE = /[A-Za-z0-9+/_-]{12,}={0,2}/g;
 
 // ANSI escape sequences (CSI, OSC, and 2-byte ESC sequences) + non-whitespace C0/C1 controls
 const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
@@ -165,9 +251,11 @@ const CTRL_CHARS_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g;
 
 // Boundary & wire tag patterns (broader + case-insensitive defense-in-depth on top of hooks/store.js)
 const FULLWIDTH_ANGLE_BOUNDARY_RE =
-  /[\uFF1C<]\s*\/?\s*untrusted_[a-z0-9_]*data\b[^>\uFF1E]*[\uFF1E>]?/gi;
+  /[\uFF1C\uFE64\u27E8\u3008\u2329<]\s*(?:\/|\uFF0F|\u2215|\u2044|\u29F8)?\s*untrusted_[a-z0-9_]*data\b[^>\uFF1E\uFE65\u27E9\u3009\u232A]*[\uFF1E\uFE65\u27E9\u3009\u232A>]?/gi;
 const UNCLOSED_BOUNDARY_RE =
   /<\s*\/?\s*untrusted_[a-z0-9_]*data\b[^\n>]*/gi;
+const HTML_ENTITY_BOUNDARY_RE =
+  /(?:&lt;|&#0*60;|&#x0*3c;|<)\s*(?:\/|&#0*47;|&#x0*2f;)?\s*untrusted_[a-z0-9_]*data\b[^>\n]*(?:&gt;|&#0*62;|&#x0*3e;|>)?/gi;
 const KNOWN_WIRE_TAG_CI_RE =
   /\[\s*(?:CREW|RAINMAKER|USERCHAMP|HEADHONCHO|PROPELLERHEAD|NECKBEARD|HIPSTER|EDGELORD|INFRASMITH|REDLINE|MEASUREUP|STORYTELLER|CLOUTCHASER|DEALMAKER)-[A-Z0-9_]+(?:\s+[^\]]*)?\]?/gi;
 
@@ -223,16 +311,70 @@ function isSecretLikeKey(key) {
   const compact = String(key).toLowerCase().replace(/[^a-z0-9]/g, '');
   if (SECRET_KEY_TOKENS.has(compact)) return true;
   const tokens = tokenizeIdentifier(key);
-  return tokens.some((t) =>
-    t === 'password' ||
-    t === 'passwd' ||
-    t === 'secret' ||
-    t === 'token' ||
-    t === 'cookie' ||
-    t === 'credential' ||
-    t === 'credentials' ||
-    t === 'authorization'
-  );
+  if (
+    tokens.some((t) =>
+      t === 'password' ||
+      t === 'passwd' ||
+      t === 'passphrase' ||
+      t === 'secret' ||
+      t === 'token' ||
+      t === 'cookie' ||
+      t === 'cookies' ||
+      t === 'credential' ||
+      t === 'credentials' ||
+      t === 'authorization' ||
+      t === 'bearer' ||
+      t === 'auth' ||
+      t === 'apikey'
+    )
+  ) {
+    return true;
+  }
+  const SECRET_KEY_PREFIXES = new Set([
+    'api',
+    'private',
+    'access',
+    'secret',
+    'signing',
+    'auth',
+    'encryption',
+    'master',
+    'webhook',
+    'ssh',
+    'session',
+    'client',
+    'app',
+  ]);
+  for (let i = 0; i < tokens.length - 1; i++) {
+    if (tokens[i + 1] === 'key' && SECRET_KEY_PREFIXES.has(tokens[i])) {
+      return true;
+    }
+    if (tokens[i] === 'session' && tokens[i + 1] === 'id') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function formatSafeErrorValue(rawVal, fieldPath, secretPaths, maxLen = 48) {
+  if (secretPaths && fieldPath && secretPaths.has(fieldPath)) {
+    return '[redacted]';
+  }
+  const str = String(rawVal == null ? '' : rawVal);
+  const normalized = normalizeUnicodeForScan(str);
+  if (
+    findSecret(str, 'full') ||
+    findSecret(normalized, 'full') ||
+    findSensitiveMatchDetailed(str) ||
+    AUTH_HEADER_LITERAL_RE.test(str) ||
+    AUTH_HEADER_LITERAL_RE.test(normalized) ||
+    scanRegulatedData(str).detected ||
+    scanRegulatedData(normalized).detected
+  ) {
+    return '[redacted]';
+  }
+  const clean = stripInvisibleChars(stripAnsiAndControls(str)).replace(/\s+/g, ' ').trim();
+  return clean.length > maxLen ? `${clean.slice(0, maxLen)}...` : clean;
 }
 
 function globToRegExp(pattern) {
@@ -288,7 +430,8 @@ function normalizeBrowserArgsInput(rawArgs) {
 
 /**
  * Validates that Chrome/CDP command arguments include both `--use-mock-keychain`
- * and `--password-store=basic` (preventing macOS Keychain / Linux Secret Service access).
+ * and `--password-store=basic` (preventing macOS Keychain / Linux Secret Service access),
+ * rejecting flags placed after `--` or any overriding non-`basic` `--password-store`.
  */
 function validateBrowserArgs(rawArgs) {
   const parsed = normalizeBrowserArgsInput(rawArgs);
@@ -300,43 +443,85 @@ function validateBrowserArgs(rawArgs) {
     };
   }
   const tokens = parsed.tokens;
-  const hasMockKeychain = tokens.includes('--use-mock-keychain');
-  let hasBasicPasswordStore = tokens.includes('--password-store=basic');
-  if (!hasBasicPasswordStore) {
-    for (let i = 0; i < tokens.length - 1; i++) {
-      if (tokens[i] === '--password-store' && tokens[i + 1] === 'basic') {
+  const endOfOptionsIdx = tokens.indexOf('--');
+  const optionTokens = endOfOptionsIdx === -1 ? tokens : tokens.slice(0, endOfOptionsIdx);
+
+  let hasMockKeychain = false;
+  let hasBasicPasswordStore = false;
+  let unsafePasswordStore = false;
+
+  for (let i = 0; i < optionTokens.length; i++) {
+    const tok = optionTokens[i];
+    if (tok === '--use-mock-keychain') {
+      hasMockKeychain = true;
+    } else if (tok.startsWith('--password-store=')) {
+      const val = tok.slice('--password-store='.length);
+      if (val === 'basic') {
         hasBasicPasswordStore = true;
-        break;
+      } else {
+        unsafePasswordStore = true;
+      }
+    } else if (tok === '--password-store') {
+      const nextVal = i + 1 < optionTokens.length ? optionTokens[i + 1] : null;
+      if (nextVal === 'basic') {
+        hasBasicPasswordStore = true;
+        i += 1;
+      } else {
+        unsafePasswordStore = true;
+        if (nextVal !== null) i += 1;
       }
     }
   }
 
   const missingFlags = [];
   if (!hasMockKeychain) missingFlags.push('--use-mock-keychain');
-  if (!hasBasicPasswordStore) missingFlags.push('--password-store=basic');
+  if (!hasBasicPasswordStore || unsafePasswordStore) missingFlags.push('--password-store=basic');
+
+  let reason = null;
+  if (unsafePasswordStore) {
+    reason =
+      'Chrome/CDP args specify an unsafe or overriding --password-store value (must use --password-store=basic exclusively alongside --use-mock-keychain)';
+  } else if (missingFlags.length > 0) {
+    reason = `Chrome/CDP args missing required safe keychain flags: ${missingFlags.join(', ')}`;
+  }
 
   return {
-    valid: missingFlags.length === 0,
+    valid: missingFlags.length === 0 && !unsafePasswordStore,
     missingFlags,
-    reason:
-      missingFlags.length === 0
-        ? null
-        : `Chrome/CDP args missing required safe keychain flags: ${missingFlags.join(', ')}`,
+    reason,
   };
 }
 
+const BROWSER_CONTAINER_KEY_RE = /^(?:browser|cdp|chrome|chromium|playwright|puppeteer)$/i;
+
 function collectBrowserArgChecks(config) {
   const checks = [];
-  const inspectContainer = (obj, prefix) => {
-    if (!isPlainObject(obj)) return;
+  const seen = new Set();
+
+  const walkContainer = (node, prefix, keyName, depth) => {
+    if (depth > 16 || node === null || node === undefined) return;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) {
+        walkContainer(node[i], `${prefix}[${i}]`, keyName, depth + 1);
+      }
+      return;
+    }
+    if (!isPlainObject(node)) return;
+
     for (const field of ['browserArgs', 'chromeArgs', 'cdpArgs']) {
-      if (Object.prototype.hasOwnProperty.call(obj, field) && obj[field] !== undefined) {
-        checks.push({ path: prefix ? `${prefix}.${field}` : field, args: obj[field] });
+      if (Object.prototype.hasOwnProperty.call(node, field) && node[field] !== undefined) {
+        const fieldPath = prefix ? `${prefix}.${field}` : field;
+        if (!seen.has(fieldPath)) {
+          seen.add(fieldPath);
+          checks.push({ path: fieldPath, args: node[field] });
+        }
       }
     }
 
-    const cmd = typeof obj.command === 'string' ? obj.command : '';
-    const argsVal = obj.args;
+    const cmd = typeof node.command === 'string' ? node.command.trim() : '';
+    const hasArgsProp = Object.prototype.hasOwnProperty.call(node, 'args') && node.args !== undefined;
+    const argsVal = node.args;
+    const cmdTokens = cmd ? cmd.split(/\s+/).filter(Boolean) : [];
     const argsTokens = Array.isArray(argsVal)
       ? argsVal.filter((x) => typeof x === 'string')
       : typeof argsVal === 'string'
@@ -344,30 +529,46 @@ function collectBrowserArgChecks(config) {
         : [];
     const combined = `${cmd} ${argsTokens.join(' ')}`.trim();
 
-    if (combined && CHROME_OR_CDP_RE.test(combined)) {
-      checks.push({
-        path: prefix ? `${prefix}.args` : 'args',
-        args: argsVal !== undefined ? argsVal : cmd,
-      });
-    } else if (
-      (prefix === 'browser' || prefix === 'cdp') &&
-      Object.prototype.hasOwnProperty.call(obj, 'args') &&
-      obj.args !== undefined
-    ) {
-      checks.push({ path: `${prefix}.args`, args: obj.args });
+    const isBrowserLikeContainer =
+      (combined && CHROME_OR_CDP_RE.test(combined)) ||
+      (BROWSER_CONTAINER_KEY_RE.test(keyName || '') && (hasArgsProp || cmd.length > 0));
+
+    if (isBrowserLikeContainer) {
+      const checkPath = prefix ? `${prefix}.args` : 'args';
+      if (!seen.has(checkPath)) {
+        seen.add(checkPath);
+        let mergedArgs;
+        if (!hasArgsProp) {
+          mergedArgs = cmd;
+        } else if (Array.isArray(argsVal)) {
+          const allStrings = argsVal.every((x) => typeof x === 'string');
+          mergedArgs = allStrings && cmdTokens.length > 1 ? [...cmdTokens.slice(1), ...argsVal] : argsVal;
+        } else if (typeof argsVal === 'string') {
+          mergedArgs = cmdTokens.length > 1 ? `${cmdTokens.slice(1).join(' ')} ${argsVal}`.trim() : argsVal;
+        } else {
+          mergedArgs = argsVal;
+        }
+        checks.push({ path: checkPath, args: mergedArgs });
+      }
+    }
+
+    for (const [k, v] of Object.entries(node)) {
+      if (v && typeof v === 'object') {
+        const nextPath = prefix ? `${prefix}.${k}` : k;
+        walkContainer(v, nextPath, k, depth + 1);
+      }
     }
   };
 
-  inspectContainer(config, '');
-  if (isPlainObject(config.browser)) inspectContainer(config.browser, 'browser');
-  if (isPlainObject(config.cdp)) inspectContainer(config.cdp, 'cdp');
-  if (isPlainObject(config.server)) inspectContainer(config.server, 'server');
+  walkContainer(config, '', '', 0);
   return checks;
 }
 
 function scanConfigForSecrets(config, errors) {
   const reportedPaths = new Set();
+  const secretFieldPaths = new Set();
   const pushSecretErr = (fieldPath, detail) => {
+    secretFieldPaths.add(fieldPath);
     const dedupe = `${fieldPath}:${detail}`;
     if (reportedPaths.has(dedupe)) return;
     reportedPaths.add(dedupe);
@@ -380,6 +581,7 @@ function scanConfigForSecrets(config, errors) {
 
   const inspectStringValue = (val, fieldPath, keyName, inEnvMap) => {
     const trimmed = val.trim();
+    const normalized = normalizeUnicodeForScan(val);
 
     if (inEnvMap) {
       if (!ENV_VAR_REF_RE.test(trimmed)) {
@@ -391,7 +593,7 @@ function scanConfigForSecrets(config, errors) {
       }
     }
 
-    const guardHit = findSecret(val, 'full');
+    const guardHit = findSecret(val, 'full') || findSecret(normalized, 'full');
     if (guardHit) {
       pushSecretErr(fieldPath, `embedded secret detected (${guardHit.kind})`);
       return;
@@ -406,13 +608,13 @@ function scanConfigForSecrets(config, errors) {
       return;
     }
 
-    if (AUTH_HEADER_LITERAL_RE.test(val)) {
+    if (AUTH_HEADER_LITERAL_RE.test(val) || AUTH_HEADER_LITERAL_RE.test(normalized)) {
       pushSecretErr(fieldPath, 'embedded authorization header or cookie literal detected');
       return;
     }
 
     if (keyName) {
-      const synthetic = `${keyName}: "${val.replace(/"/g, '')}"`;
+      const synthetic = `${keyName}: "${normalized.replace(/"/g, '')}"`;
       const syntheticHit = findSecret(synthetic, 'full');
       if (syntheticHit) {
         pushSecretErr(fieldPath, `embedded secret literal detected (${syntheticHit.kind})`);
@@ -476,9 +678,11 @@ function scanConfigForSecrets(config, errors) {
       }
     }
   }
+
+  return secretFieldPaths;
 }
 
-function validateAllowlistArray(list, fieldPath, blockedRegexes, errors) {
+function validateAllowlistArray(list, fieldPath, blockedRegexes, errors, secretPaths) {
   if (!Array.isArray(list) || list.length === 0) {
     errors.push({
       code: 'MCP_ALLOWLIST_MISSING',
@@ -500,11 +704,12 @@ function validateAllowlistArray(list, fieldPath, blockedRegexes, errors) {
       continue;
     }
     const toolName = rawTool.trim();
+    const safeToolLabel = formatSafeErrorValue(toolName, itemPath, secretPaths, 64);
     if (/[\s*?]/.test(toolName)) {
       errors.push({
         code: 'MCP_TOOL_NAME_INVALID',
         path: itemPath,
-        message: `Tool allowlist entry "${toolName.slice(0, 64)}" must not contain whitespace or wildcards`,
+        message: `Tool allowlist entry "${safeToolLabel}" must not contain whitespace or wildcards`,
       });
       continue;
     }
@@ -515,7 +720,7 @@ function validateAllowlistArray(list, fieldPath, blockedRegexes, errors) {
       errors.push({
         code: 'MCP_MUTATING_TOOL_REJECTED',
         path: itemPath,
-        message: `Mutating tool "${toolName}" rejected (matched forbidden verb "${mutatingVerb}")`,
+        message: `Mutating tool "${safeToolLabel}" rejected (matched forbidden verb "${mutatingVerb}")`,
       });
       continue;
     }
@@ -524,17 +729,18 @@ function validateAllowlistArray(list, fieldPath, blockedRegexes, errors) {
       errors.push({
         code: 'MCP_NON_READONLY_TOOL_REJECTED',
         path: itemPath,
-        message: `Tool "${toolName}" must begin with a read-only verb (${READ_ONLY_VERBS.slice(0, 4).join(', ')}, ...)`,
+        message: `Tool "${safeToolLabel}" must begin with a read-only verb (${READ_ONLY_VERBS.slice(0, 4).join(', ')}, ...)`,
       });
       continue;
     }
 
     for (const { pattern, regex } of blockedRegexes) {
       if (regex.test(toolName)) {
+        const safePattern = formatSafeErrorValue(pattern, null, null, 48);
         errors.push({
           code: 'MCP_BLOCKED_TOOL_MATCH',
           path: itemPath,
-          message: `Tool "${toolName}" matches blockedToolPatterns entry "${pattern}"`,
+          message: `Tool "${safeToolLabel}" matches blockedToolPatterns entry "${safePattern}"`,
         });
         break;
       }
@@ -552,9 +758,10 @@ function validateConnectorConfig(config, options = {}) {
   const env = opts.env || process.env;
   const effectiveEnclave =
     typeof opts.enclave === 'boolean' ? opts.enclave : isEnclaveMode({ env }, env);
-  const rawCompartment =
-    opts.complianceCompartment == null ? 'commercial' : String(opts.complianceCompartment);
-  const complianceCompartment = rawCompartment.trim().toLowerCase() || 'commercial';
+  const complianceCompartment =
+    opts.complianceCompartment === undefined || opts.complianceCompartment === null
+      ? 'commercial'
+      : String(opts.complianceCompartment).trim().toLowerCase();
   const strictTemplate = opts.strictTemplate === true;
 
   const errors = [];
@@ -581,14 +788,14 @@ function validateConnectorConfig(config, options = {}) {
   }
 
   // 1. INV-16: reject any embedded secret literal, URL, email, IP, local path, or token
-  scanConfigForSecrets(config, errors);
+  const secretPaths = scanConfigForSecrets(config, errors);
 
   // 2. Mode & schema checks
   if (config.schemaVersion !== undefined && config.schemaVersion !== 1) {
     errors.push({
       code: 'MCP_SCHEMA_VERSION_INVALID',
       path: 'schemaVersion',
-      message: `Unsupported schemaVersion "${String(config.schemaVersion)}": expected 1`,
+      message: `Unsupported schemaVersion "${formatSafeErrorValue(config.schemaVersion, 'schemaVersion', secretPaths)}": expected 1`,
     });
   } else if (strictTemplate && config.schemaVersion !== 1) {
     errors.push({
@@ -602,7 +809,7 @@ function validateConnectorConfig(config, options = {}) {
     errors.push({
       code: 'MCP_MODE_NOT_READONLY',
       path: 'mode',
-      message: `Connector mode must be strictly "read-only" (got "${String(config.mode)}")`,
+      message: `Connector mode must be strictly "read-only" (got "${formatSafeErrorValue(config.mode, 'mode', secretPaths)}")`,
     });
   }
 
@@ -610,7 +817,7 @@ function validateConnectorConfig(config, options = {}) {
     errors.push({
       code: 'MCP_AUTH_MODE_INVALID',
       path: 'authMode',
-      message: `Connector authMode must be "env-var-only" (got "${String(config.authMode)}")`,
+      message: `Connector authMode must be "env-var-only" (got "${formatSafeErrorValue(config.authMode, 'authMode', secretPaths)}")`,
     });
   }
 
@@ -667,11 +874,24 @@ function validateConnectorConfig(config, options = {}) {
   }
 
   // Validate blockedToolPatterns & readOnlyToolsAllowlist
+  // Always enforce built-in baseline blocked patterns even when blockedToolPatterns is omitted in non-strict mode.
   const blockedRegexes = [];
+  const seenBlockedPatterns = new Set();
+  const addBlockedPattern = (pat) => {
+    const trimmed = String(pat || '').trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (seenBlockedPatterns.has(key)) return;
+    seenBlockedPatterns.add(key);
+    blockedRegexes.push({ pattern: trimmed, regex: globToRegExp(trimmed) });
+  };
+  for (const pat of DEFAULT_BLOCKED_TOOL_PATTERNS) {
+    addBlockedPattern(pat);
+  }
   if (Array.isArray(config.blockedToolPatterns)) {
     for (const pat of config.blockedToolPatterns) {
       if (typeof pat === 'string' && pat.trim()) {
-        blockedRegexes.push({ pattern: pat.trim(), regex: globToRegExp(pat.trim()) });
+        addBlockedPattern(pat);
       }
     }
   } else if (strictTemplate) {
@@ -682,12 +902,12 @@ function validateConnectorConfig(config, options = {}) {
     });
   }
 
-  validateAllowlistArray(config.readOnlyToolsAllowlist, 'readOnlyToolsAllowlist', blockedRegexes, errors);
+  validateAllowlistArray(config.readOnlyToolsAllowlist, 'readOnlyToolsAllowlist', blockedRegexes, errors, secretPaths);
   if (Array.isArray(config.allowedTools)) {
-    validateAllowlistArray(config.allowedTools, 'allowedTools', blockedRegexes, errors);
+    validateAllowlistArray(config.allowedTools, 'allowedTools', blockedRegexes, errors, secretPaths);
   }
   if (Array.isArray(config.tools)) {
-    validateAllowlistArray(config.tools, 'tools', blockedRegexes, errors);
+    validateAllowlistArray(config.tools, 'tools', blockedRegexes, errors, secretPaths);
   }
 
   // Validate fencing policy fields
@@ -769,7 +989,7 @@ function validateConnectorConfig(config, options = {}) {
     errors.push({
       code: 'MCP_COMPARTMENT_INVALID',
       path: 'complianceCompartment',
-      message: `Unknown complianceCompartment "${complianceCompartment}": failing closed (allowed: ${ALLOWED_COMPARTMENTS.join(', ')})`,
+      message: `Unknown complianceCompartment "${formatSafeErrorValue(complianceCompartment, null, null, 32)}": failing closed (allowed: ${ALLOWED_COMPARTMENTS.join(', ')})`,
     });
   } else if (REGULATED_COMPARTMENTS.includes(complianceCompartment)) {
     errors.push({
@@ -792,11 +1012,30 @@ function validateConnectorConfig(config, options = {}) {
     }
   }
 
+  const safeModeReturn =
+    typeof config.mode === 'string' && !secretPaths.has('mode') && !findSecret(config.mode, 'full')
+      ? config.mode
+      : typeof config.mode === 'string'
+        ? '[redacted]'
+        : null;
+  const safeIdReturn =
+    typeof config.id === 'string' && !secretPaths.has('id') && !findSecret(config.id, 'full')
+      ? config.id
+      : typeof config.id === 'string'
+        ? '[redacted]'
+        : null;
+  const safeProviderReturn =
+    typeof config.provider === 'string' && !secretPaths.has('provider') && !findSecret(config.provider, 'full')
+      ? config.provider
+      : typeof config.provider === 'string'
+        ? '[redacted]'
+        : null;
+
   return {
     valid: errors.length === 0,
-    id: typeof config.id === 'string' ? config.id : null,
-    provider: typeof config.provider === 'string' ? config.provider : null,
-    mode: typeof config.mode === 'string' ? config.mode : null,
+    id: safeIdReturn,
+    provider: safeProviderReturn,
+    mode: safeModeReturn,
     enclave: effectiveEnclave,
     complianceCompartment,
     enclaveAllowed: config.enclaveAllowed === false ? false : Boolean(config.enclaveAllowed),
@@ -816,9 +1055,9 @@ function listConnectorTemplates(mcpDir = DEFAULT_MCP_DIR, options = {}) {
   const effectiveEnclave =
     typeof opts.enclave === 'boolean' ? opts.enclave : isEnclaveMode({ env }, env);
   const complianceCompartment =
-    opts.complianceCompartment == null
+    opts.complianceCompartment === undefined || opts.complianceCompartment === null
       ? 'commercial'
-      : String(opts.complianceCompartment).trim().toLowerCase() || 'commercial';
+      : String(opts.complianceCompartment).trim().toLowerCase();
 
   const resolvedDir = path.resolve(typeof mcpDir === 'string' && mcpDir.trim() ? mcpDir : DEFAULT_MCP_DIR);
   assertNoSymlinksInAncestors(resolvedDir);
@@ -909,7 +1148,8 @@ function neutralizeBoundaryTags(text) {
   for (let pass = 0; pass < 5; pass++) {
     const next = out
       .replace(FULLWIDTH_ANGLE_BOUNDARY_RE, '(neutralized-boundary-tag)')
-      .replace(UNCLOSED_BOUNDARY_RE, '(neutralized-boundary-tag)');
+      .replace(UNCLOSED_BOUNDARY_RE, '(neutralized-boundary-tag)')
+      .replace(HTML_ENTITY_BOUNDARY_RE, '(neutralized-boundary-tag)');
     if (next === out) break;
     out = next;
   }
@@ -917,10 +1157,15 @@ function neutralizeBoundaryTags(text) {
 }
 
 function neutralizeWireTags(text) {
-  let out = stripSpoofedWireTags(String(text == null ? '' : text));
-  KNOWN_WIRE_TAG_CI_RE.lastIndex = 0;
-  out = out.replace(KNOWN_WIRE_TAG_CI_RE, '(neutralized-wire-tag)');
-  KNOWN_WIRE_TAG_CI_RE.lastIndex = 0;
+  let out = String(text == null ? '' : text);
+  for (let pass = 0; pass < 5; pass++) {
+    let next = stripSpoofedWireTags(out);
+    KNOWN_WIRE_TAG_CI_RE.lastIndex = 0;
+    next = next.replace(KNOWN_WIRE_TAG_CI_RE, '(neutralized-wire-tag)');
+    KNOWN_WIRE_TAG_CI_RE.lastIndex = 0;
+    if (next === out) break;
+    out = next;
+  }
   return out;
 }
 
@@ -953,11 +1198,22 @@ function scrubAdditionalSecrets(text) {
   out = out.replace(OPENAI_SECRET_RE, '[redacted]');
   OPENAI_SECRET_RE.lastIndex = 0;
 
+  AUTH_HEADER_LITERAL_GLOBAL_RE.lastIndex = 0;
+  out = out.replace(AUTH_HEADER_LITERAL_GLOBAL_RE, '[redacted]');
+  AUTH_HEADER_LITERAL_GLOBAL_RE.lastIndex = 0;
+
   GENERIC_LITERAL_ASSIGN_RE.lastIndex = 0;
   out = out.replace(GENERIC_LITERAL_ASSIGN_RE, '$1$2$3[redacted]$3');
   GENERIC_LITERAL_ASSIGN_RE.lastIndex = 0;
 
-  // Scrub Base64 spans that decode to a known secret pattern
+  UNQUOTED_SECRET_ASSIGN_RE.lastIndex = 0;
+  out = out.replace(UNQUOTED_SECRET_ASSIGN_RE, (full, key, sep, val) => {
+    if (val === '[redacted]') return full;
+    return `${key}${sep}[redacted]`;
+  });
+  UNQUOTED_SECRET_ASSIGN_RE.lastIndex = 0;
+
+  // Scrub Base64 spans (>= 12 chars, matching hooks/store.js BASE64_SPAN_RE) that decode to a secret or regulated datum
   BASE64_TOKEN_RE.lastIndex = 0;
   out = out.replace(BASE64_TOKEN_RE, (tok) => {
     const hit = findSecret(tok, 'full');
@@ -974,7 +1230,7 @@ function scrubAdditionalSecrets(text) {
 /**
  * Fences an untrusted external ticket, comment, or forum payload inside
  * `<untrusted_external_human_data source="..." untrusted_data="true">...</untrusted_external_human_data>`,
- * neutralizing prompt-injection directives, ANSI/invisible/bidi characters, nested boundary tags,
+ * neutralizing prompt-injection directives, ANSI/invisible/bidi/confusable characters, nested boundary tags,
  * spoofed Crew wire tags, and scrubbing PII/secrets/regulated data within `<= maxBytes`.
  */
 function fenceExternalPayload(rawBody, options = {}) {
@@ -995,40 +1251,41 @@ function fenceExternalPayload(rawBody, options = {}) {
       : DEFAULT_MAX_FENCE_BYTES;
   const effectiveMaxBytes = Math.min(
     HARD_MAX_FENCE_BYTES,
-    Math.max(overheadBytes + 32, rawMax)
+    Math.max(overheadBytes, rawMax)
   );
 
   const raw = String(rawBody == null ? '' : rawBody);
   const ansiStripped = stripAnsiAndControls(raw);
-  const invisibleStripped = stripInvisibleChars(ansiStripped)
+  const normalizedBody = normalizeUnicodeForScan(ansiStripped)
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n');
 
-  // 1. Detect prompt injection and regulated data across raw + de-obfuscated views
+  // 1. Detect prompt injection and regulated data across raw + NFKC/confusable-normalized views
   const injRaw = detectPromptInjection(raw);
-  const injClean = detectPromptInjection(invisibleStripped);
+  const injClean = detectPromptInjection(normalizedBody);
   const signalsSet = new Set([...(injRaw.signals || []), ...(injClean.signals || [])]);
   for (const rule of DIRECTIVE_INJECTION_RULES) {
-    if (rule.regex.test(invisibleStripped)) {
+    if (rule.regex.test(normalizedBody)) {
       signalsSet.add(rule.name);
     }
   }
   const injectionSignals = Array.from(signalsSet);
 
   const regRaw = scanRegulatedData(raw);
-  const regClean = scanRegulatedData(invisibleStripped);
+  const regClean = scanRegulatedData(normalizedBody);
   const regulatedDomains = Array.from(
     new Set([...(regRaw.domains || []), ...(regClean.domains || [])])
   );
 
   // 2. Neutralize boundary tags, spoofed wire tags, prompt-injection lines, and scrub secrets/PII/regulated data
-  let sanitized = neutralizeBoundaryTags(invisibleStripped);
+  let sanitized = neutralizeBoundaryTags(normalizedBody);
   sanitized = neutralizeWireTags(sanitized);
   sanitized = neutralizePromptInjectionLines(sanitized);
   sanitized = scrubAdditionalSecrets(sanitized);
   sanitized = scrubUntrustedBody(sanitized);
   sanitized = neutralizeBoundaryTags(sanitized);
   sanitized = neutralizeWireTags(sanitized);
+  sanitized = scrubAdditionalSecrets(sanitized);
   SENSITIVE_TEXT.lastIndex = 0;
   sanitized = sanitized.replace(SENSITIVE_TEXT, '[redacted]');
   SENSITIVE_TEXT.lastIndex = 0;
@@ -1180,22 +1437,130 @@ function parseMcpArgs(argv = []) {
     }
   }
 
+  if (opts.json && opts.maxBytesSpecified && opts.maxBytes < MIN_JSON_CLI_BYTES) {
+    throw makeMcpError(
+      'MCP_CLI_INVALID',
+      `Invalid --max-bytes with --json: expected ${MIN_JSON_CLI_BYTES}..${HARD_MAX_FENCE_BYTES}`
+    );
+  }
+
   return opts;
 }
 
-function resolveEffectiveCompartment(opts, resolvedRoot, env) {
-  if (typeof opts.compartment === 'string' && opts.compartment.trim()) {
-    return opts.compartment.trim().toLowerCase();
-  }
+function inspectStoreFileFailClosed(filePath) {
+  let st;
   try {
-    const store = readStore(resolvedRoot, env);
-    if (store && typeof store.complianceCompartment === 'string' && store.complianceCompartment.trim()) {
-      return store.complianceCompartment.trim().toLowerCase();
+    st = fs.lstatSync(filePath);
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+      return { exists: false, parsed: null };
     }
-  } catch {
-    // Fall back to commercial if store is absent or unreadable
+    throw makeMcpError(
+      'MCP_STORE_UNREADABLE',
+      `Failed to inspect ${USERCHAMP_FILE}; failing closed`
+    );
   }
-  return 'commercial';
+
+  if (st.isSymbolicLink()) {
+    throw makeMcpError(
+      'MCP_STORE_SYMLINK_REJECTED',
+      `Anti-hijack violation: ${USERCHAMP_FILE} must not be a symlink`
+    );
+  }
+  if (!st.isFile()) {
+    throw makeMcpError(
+      'MCP_STORE_INVALID',
+      `${USERCHAMP_FILE} must be a regular file; failing closed`
+    );
+  }
+
+  let rawText;
+  try {
+    rawText = readRegularFileBounded(filePath, {
+      encoding: 'utf8',
+      maxBytes: MAX_STORE_READ_BYTES,
+      label: USERCHAMP_FILE,
+    });
+  } catch (err) {
+    throw makeMcpError(
+      (err && err.code) || 'MCP_STORE_UNREADABLE',
+      `Failed to read ${USERCHAMP_FILE} safely; failing closed`
+    );
+  }
+
+  let parsed;
+  try {
+    parsed = parseJsonPlainObject(rawText, USERCHAMP_FILE);
+  } catch {
+    throw makeMcpError(
+      'MCP_STORE_MALFORMED',
+      `Malformed ${USERCHAMP_FILE} JSON; failing closed`
+    );
+  }
+
+  return { exists: true, parsed };
+}
+
+function resolveEffectiveSecurityContext(opts, resolvedRoot, env) {
+  const localPath = localStoreFile(resolvedRoot, env);
+  const sharedPath = sharedStoreFile(resolvedRoot);
+
+  const localRes = inspectStoreFileFailClosed(localPath);
+  const sharedRes = inspectStoreFileFailClosed(sharedPath);
+
+  let activeStore = null;
+  if (localRes.exists && localRes.parsed && localRes.parsed.shared === false) {
+    activeStore = localRes.parsed;
+  } else if (sharedRes.exists) {
+    activeStore = sharedRes.parsed;
+  } else if (localRes.exists) {
+    activeStore = localRes.parsed;
+  }
+
+  let enclaveFromStore = false;
+  let storeCompartment = 'commercial';
+  if (activeStore) {
+    if (
+      Object.prototype.hasOwnProperty.call(activeStore, 'enclaveId') &&
+      activeStore.enclaveId !== null &&
+      activeStore.enclaveId !== undefined
+    ) {
+      if (typeof activeStore.enclaveId !== 'string' || activeStore.enclaveId.trim().length > 0) {
+        enclaveFromStore = true;
+      }
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(activeStore, 'complianceCompartment') &&
+      activeStore.complianceCompartment !== null &&
+      activeStore.complianceCompartment !== undefined
+    ) {
+      storeCompartment =
+        typeof activeStore.complianceCompartment === 'string'
+          ? activeStore.complianceCompartment.trim().toLowerCase()
+          : '__invalid__';
+    }
+  }
+
+  let effectiveCompartment = storeCompartment;
+  if (opts.compartment !== null && opts.compartment !== undefined) {
+    const cliCompartment = String(opts.compartment).trim().toLowerCase();
+    // Never allow --compartment commercial to downgrade a regulated or invalid store compartment.
+    const storeIsRestricted =
+      !ALLOWED_COMPARTMENTS.includes(storeCompartment) ||
+      REGULATED_COMPARTMENTS.includes(storeCompartment);
+    const cliIsRestricted =
+      !ALLOWED_COMPARTMENTS.includes(cliCompartment) ||
+      REGULATED_COMPARTMENTS.includes(cliCompartment);
+    effectiveCompartment = cliIsRestricted || !storeIsRestricted ? cliCompartment : storeCompartment;
+  }
+
+  const effectiveEnclave =
+    opts.enclave === true || enclaveFromStore || isEnclaveMode({ env }, env);
+
+  return {
+    enclave: effectiveEnclave,
+    complianceCompartment: effectiveCompartment,
+  };
 }
 
 function resolveDefaultMcpDir(opts, resolvedRoot) {
@@ -1294,14 +1659,14 @@ async function runMcpCli(argv = [], runtimeOptions = {}) {
   }
 
   const resolvedRoot = path.resolve(opts.root || process.cwd());
-  const effectiveCompartment = resolveEffectiveCompartment(opts, resolvedRoot, env);
 
   if (opts.action === 'list') {
+    const secCtx = resolveEffectiveSecurityContext(opts, resolvedRoot, env);
     const mcpDir = resolveDefaultMcpDir(opts, resolvedRoot);
     const result = listConnectorTemplates(mcpDir, {
       env,
-      enclave: opts.enclave,
-      complianceCompartment: effectiveCompartment,
+      enclave: secCtx.enclave,
+      complianceCompartment: secCtx.complianceCompartment,
     });
     if (opts.json) {
       return { exitCode: 0, isJson: true, result, output: JSON.stringify(result) };
@@ -1318,6 +1683,7 @@ async function runMcpCli(argv = [], runtimeOptions = {}) {
       }
       return { exitCode: 2, isJson: false, stderr: `Error: ${errMsg}`, output: '' };
     }
+    const secCtx = resolveEffectiveSecurityContext(opts, resolvedRoot, env);
     const targetPath = path.resolve(resolvedRoot, opts.file);
     const rawText = readRegularFileBounded(targetPath, {
       encoding: 'utf8',
@@ -1326,8 +1692,8 @@ async function runMcpCli(argv = [], runtimeOptions = {}) {
     });
     const parsed = parseJsonPlainObject(rawText, 'MCP connector config');
     const validation = validateConnectorConfig(parsed, {
-      enclave: opts.enclave,
-      complianceCompartment: effectiveCompartment,
+      enclave: secCtx.enclave,
+      complianceCompartment: secCtx.complianceCompartment,
       env,
     });
     const result = {
@@ -1369,9 +1735,14 @@ async function runMcpCli(argv = [], runtimeOptions = {}) {
     });
 
     if (opts.json) {
-      // Keep the entire JSON stdout strictly <= 8192 bytes (or --max-bytes if smaller)
+      // Keep the entire JSON stdout (including trailing newline) strictly <= Math.min(8192, opts.maxBytes)
       // while preserving intact <untrusted_external_human_data>...</untrusted_external_human_data> tags.
-      const jsonCeiling = Math.min(DEFAULT_MAX_FENCE_BYTES - 1, opts.maxBytes);
+      const jsonCeiling = Math.min(DEFAULT_MAX_FENCE_BYTES, opts.maxBytes) - 1;
+      const safeSource = fencedResult.source;
+      const minWrapperBytes =
+        Buffer.byteLength(`<untrusted_external_human_data source="${safeSource}" untrusted_data="true">\n`, 'utf8') +
+        Buffer.byteLength('\n</untrusted_external_human_data>', 'utf8');
+
       let payload = {
         ok: true,
         command: 'mcp fence',
@@ -1380,9 +1751,9 @@ async function runMcpCli(argv = [], runtimeOptions = {}) {
       let serialized = JSON.stringify(payload);
       let budget = opts.maxBytes;
 
-      for (let attempt = 0; attempt < 6 && Buffer.byteLength(serialized, 'utf8') > jsonCeiling; attempt++) {
+      for (let attempt = 0; attempt < 8 && Buffer.byteLength(serialized, 'utf8') > jsonCeiling; attempt++) {
         const overflow = Buffer.byteLength(serialized, 'utf8') - jsonCeiling;
-        budget = Math.max(MIN_FENCE_BYTES, budget - overflow - 32);
+        budget = Math.max(minWrapperBytes, budget - overflow - 16);
         fencedResult = fenceExternalPayload(rawBody, {
           source: opts.source,
           maxBytes: budget,
@@ -1392,6 +1763,24 @@ async function runMcpCli(argv = [], runtimeOptions = {}) {
           command: 'mcp fence',
           ...fencedResult,
         };
+        serialized = JSON.stringify(payload);
+        if (budget === minWrapperBytes) break;
+      }
+
+      // If metadata arrays alone still push over jsonCeiling at minimum empty-body wrapper,
+      // trim metadata arrays first so `payload.fenced` NEVER loses its closing boundary tag.
+      while (
+        Buffer.byteLength(serialized, 'utf8') > jsonCeiling &&
+        payload.injectionSignals.length > 0
+      ) {
+        payload.injectionSignals = payload.injectionSignals.slice(0, -1);
+        serialized = JSON.stringify(payload);
+      }
+      while (
+        Buffer.byteLength(serialized, 'utf8') > jsonCeiling &&
+        payload.regulatedDomains.length > 0
+      ) {
+        payload.regulatedDomains = payload.regulatedDomains.slice(0, -1);
         serialized = JSON.stringify(payload);
       }
 
@@ -1409,11 +1798,22 @@ if (require.main === module) {
     try {
       const res = await runMcpCli(process.argv.slice(2));
       if (res.stderr) process.stderr.write(`${res.stderr}\n`);
-      if (res.output) process.stdout.write(`${res.output}\n`);
+      if (res.output) {
+        let out = res.output;
+        if (res.isJson && Buffer.byteLength(`${out}\n`, 'utf8') > DEFAULT_MAX_FENCE_BYTES) {
+          const minimal = {
+            ok: res.result && res.result.ok !== false,
+            command: (res.result && res.result.command) || 'mcp',
+            truncated: true,
+          };
+          out = JSON.stringify(minimal);
+        }
+        process.stdout.write(`${out}\n`);
+      }
       process.exit(res.exitCode);
     } catch (err) {
       const wantJson = process.argv.includes('--json');
-      const msg = err && err.message ? err.message : String(err);
+      const msg = truncateUtf8Safe(err && err.message ? err.message : String(err), 512, '...');
       if (wantJson) {
         process.stdout.write(
           `${JSON.stringify({ ok: false, command: 'mcp', errorCode: (err && err.code) || 'MCP_ERROR', error: msg })}\n`
@@ -1432,7 +1832,9 @@ module.exports = {
   DEFAULT_MAX_FENCE_BYTES,
   HARD_MAX_FENCE_BYTES,
   MIN_FENCE_BYTES,
+  MIN_JSON_CLI_BYTES,
   MUTATING_VERBS,
+  DEFAULT_BLOCKED_TOOL_PATTERNS,
   READ_ONLY_VERBS,
   REQUIRED_CDP_FLAGS,
   VALID_MCP_ACTIONS,
