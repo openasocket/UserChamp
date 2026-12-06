@@ -19,7 +19,7 @@ UserChamp/
 ├── INSTALL.md                       # Cross-platform 9-harness installation guide, CLI flags, Crew Registry & environment variables
 ├── SPEC.md                          # This engineering specification
 ├── CREW_PROTOCOL.md                 # 13-persona Crew wire protocol, single-owner store, trust boundary & unified 3-Tier Memory spec
-├── LICENSE                          # Standard MIT license (UserChamp contributors, 2026)
+├── LICENSE                          # GNU Affero General Public License v3.0 (AGPL-3.0-only)
 ├── package.json                     # Zero-dependency Node >=18 package (`userchamp-sync` bin, `sync`/`install:all`, strict "files" allowlist)
 ├── crew-persona.json                # Self-describing Crew persona manifest & 9-harness installerTargets contract
 ├── favicon.ico                      # Root multi-resolution favicon
