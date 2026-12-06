@@ -11,6 +11,7 @@
 //   - `correlate-repro`  Gate 2 PII-scrubbed log/stack-trace & read-only `.ai-audit/` correlator (`engine/repro-correlator.js`)
 //   - `loop-audit`       Gate 3 strictly read-only closed-loop & Crisis Circuit Breaker reconciliation
 //   - `datasets`         Enclave-safe SHA-256-verified offline dataset store (`engine/datasets.js`)
+//   - `mcp`              Read-only MCP connector templates, INV-16 validator & payload fencer (`engine/mcp-connectors.js`)
 //   - `doctor`           Local CLI tools, `$CREW_CONFIG_DIR/datasets/`, and Crew/Foundry readiness check
 //
 // Hard invariants:
@@ -99,6 +100,12 @@ const {
   resolveDatasetsRoot,
 } = require('./datasets');
 
+const {
+  runMcpCli,
+  parseMcpArgs,
+  formatMcpHelp,
+} = require('./mcp-connectors');
+
 const { crewConfigDir } = require('../hooks/lib');
 
 const MIN_OUTPUT_BYTES = 128;
@@ -116,6 +123,7 @@ const VALID_SUBCOMMANDS = Object.freeze([
   'correlate-repro',
   'loop-audit',
   'datasets',
+  'mcp',
   'doctor',
 ]);
 
@@ -1582,6 +1590,7 @@ function formatMainHelp() {
     '  correlate-repro   Gate 2 PII-scrubbed stack-trace/log & read-only .ai-audit/ repro correlator',
     '  loop-audit        Gate 3 read-only closed-loop & Crisis Circuit Breaker reconciliation',
     '  datasets          Manage & query SHA-256-verified offline support datasets',
+    '  mcp               List/validate read-only MCP connectors & fence untrusted external payloads',
     '  doctor            Report local CLI readiness, $CREW_CONFIG_DIR/datasets/, and Crew/Foundry status',
     '',
     'Run `node engine/support-engine.js <subcommand> --help` for subcommand options.',
@@ -1682,6 +1691,9 @@ function formatSubcommandHelp(subcommand) {
       '  --json                Emit compact bounded JSON (<= 8192 UTF-8 bytes)',
       '  -h, --help            Show this help text',
     ].join('\n');
+  }
+  if (subcommand === 'mcp') {
+    return formatMcpHelp();
   }
   if (subcommand === 'doctor') {
     return [
@@ -2123,7 +2135,46 @@ async function runSupportEngine(argv = [], runtimeOptions = {}) {
     }
   }
 
-  // 7. `doctor`
+  // 7. `mcp` (read-only MCP connector templates, INV-16 validation & untrusted payload fencing)
+  if (subcommand === 'mcp') {
+    let parsedMaxBytes = MAX_JSON_OUTPUT_BYTES;
+    try {
+      const preParsed = parseMcpArgs(subArgs);
+      if (preParsed && preParsed.help) {
+        return { exitCode: 0, isJson: false, output: formatSubcommandHelp('mcp') };
+      }
+      if (preParsed && preParsed.maxBytesSpecified) {
+        parsedMaxBytes = Math.min(MAX_JSON_OUTPUT_BYTES, preParsed.maxBytes);
+      }
+    } catch {
+      // Let runMcpCli emit structured CLI parse errors
+    }
+    try {
+      const res = await runMcpCli(subArgs, {
+        env,
+        stdin: stdinStream,
+      });
+      if (res.isJson && res.result) {
+        return {
+          exitCode: res.exitCode,
+          isJson: true,
+          output: formatBoundedJsonOutput(res.result, {
+            maxBytes: parsedMaxBytes,
+          }),
+        };
+      }
+      return {
+        exitCode: res.exitCode,
+        isJson: Boolean(res.isJson),
+        stderr: res.stderr,
+        output: res.output,
+      };
+    } catch (err) {
+      return buildErrorResult(err.code || 'MCP_ERROR', err.message || String(err), wantJsonGlobal, 1);
+    }
+  }
+
+  // 8. `doctor`
   if (subcommand === 'doctor') {
     let opts;
     try {
