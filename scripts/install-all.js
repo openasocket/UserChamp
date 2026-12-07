@@ -1623,10 +1623,11 @@ function registerPersonaPresence(options = {}) {
   assertNotSymlinkIfExists(personaFile, `registry/personas/${descriptor.id}.json`);
   assertNotSymlinkIfExists(presenceFile, 'registry/presence.jsonl');
 
-  // Strip repo-only installerTargets before writing drop-in JSON so Rust
+  // Strip repo-only installerTargets and tooling metadata before writing drop-in JSON so Rust
   // #[serde(deny_unknown_fields)] in registry_discovery.rs accepts it cleanly.
   const dropInDescriptor = { ...descriptor };
   delete dropInDescriptor.installerTargets;
+  delete dropInDescriptor.tooling;
   const descriptorPayload = JSON.stringify(dropInDescriptor, null, 2) + '\n';
   writeFileAtomicSafe(personaFile, descriptorPayload, {
     mode: 0o600,

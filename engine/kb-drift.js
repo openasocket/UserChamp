@@ -1160,12 +1160,194 @@ function extractMarkdownLinks(content) {
   return links;
 }
 
+function slugifyMarkdownHeading(rawHeading) {
+  return String(rawHeading || '')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[*_~]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^\p{L}\p{N}\s-]/gu, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+function extractMarkdownAnchors(content) {
+  const anchors = new Set();
+  const slugCounts = new Map();
+  const lines = String(content || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  let inFence = false;
+  let fenceMarker = '';
+
+  for (const line of lines) {
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      if (!inFence) {
+        inFence = true;
+        fenceMarker = fenceMatch[1][0];
+      } else if (fenceMatch[1][0] === fenceMarker) {
+        inFence = false;
+        fenceMarker = '';
+      }
+      continue;
+    }
+    if (inFence) continue;
+
+    const headingMatch = line.match(/^\s*#{1,6}\s+(.+?)\s*#*\s*$/);
+    if (headingMatch) {
+      const baseSlug = slugifyMarkdownHeading(headingMatch[1]);
+      if (baseSlug) {
+        const count = slugCounts.get(baseSlug) || 0;
+        slugCounts.set(baseSlug, count + 1);
+        anchors.add(count === 0 ? baseSlug : `${baseSlug}-${count}`);
+      }
+    }
+
+    const htmlAnchorRe = /<a\b[^>]*\b(?:id|name)=["']([^"']+)["']/gi;
+    let am;
+    while ((am = htmlAnchorRe.exec(line)) !== null) {
+      const id = String(am[1] || '').trim().toLowerCase();
+      if (id) anchors.add(id);
+    }
+  }
+  return anchors;
+}
+
+const HISTORICAL_VERSION_LINE_RE =
+  /\b(?:changelog|migrating\s+from|upgrad(?:e|ing)\s+from|since\s+v?\d|deprecated\s+in|removed\s+in|introduced\s+in|previous\s+version|older\s+version|prior\s+version|legacy\s+version|node(?:\.js)?\s*(?:>=|v?\d)|python\s*\d|rust\s*\d|go\s*\d|java\s*\d)\b/i;
+
+function readPackageVersionMeta(resolvedRoot) {
+  const pkgPath = path.join(resolvedRoot, 'package.json');
+  try {
+    const st = assertNotSymlinkIfExists(pkgPath, 'package.json');
+    if (!st || !st.isFile()) return null;
+    const raw = readRegularFileBounded(pkgPath, {
+      maxBytes: 256 * 1024,
+      baseDir: resolvedRoot,
+      label: 'package.json',
+    });
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const version = typeof parsed.version === 'string' ? parsed.version.trim() : '';
+    if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) return null;
+    const name = typeof parsed.name === 'string' ? parsed.name.trim() : '';
+    return { version, name };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Deterministic local relative-link verifier (zero network I/O).
+ * Scans KB docs for explicit current/latest/package version claims that disagree
+ * with `package.json` `version` while skipping historical changelog/migration lines.
+ */
+function scanVersionSkew(kbDocs, resolvedRoot) {
+  const pkg = readPackageVersionMeta(resolvedRoot);
+  if (!pkg) return [];
+  const findings = [];
+  const seen = new Set();
+  const escapedPkgName = pkg.name
+    ? pkg.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    : null;
+  const pkgInstallRe = escapedPkgName
+    ? new RegExp(`(?<![A-Za-z0-9_@/-])${escapedPkgName}@v?(\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?)\\b`, 'gi')
+    : null;
+
+  for (const doc of kbDocs) {
+    const lines = String(doc.content || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    let inFence = false;
+    let fenceMarker = '';
+    for (let idx = 0; idx < lines.length; idx++) {
+      const line = lines[idx];
+      const lineNum = idx + 1;
+      const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+      if (fenceMatch) {
+        if (!inFence) {
+          inFence = true;
+          fenceMarker = fenceMatch[1][0];
+        } else if (fenceMatch[1][0] === fenceMarker) {
+          inFence = false;
+          fenceMarker = '';
+        }
+        continue;
+      }
+
+      if (HISTORICAL_VERSION_LINE_RE.test(line)) continue;
+
+      const recordHit = (foundVersion, context) => {
+        if (!foundVersion || foundVersion === pkg.version) return;
+        const key = `${doc.relPath}:${lineNum}:${foundVersion}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        findings.push({
+          file: doc.relPath,
+          line: lineNum,
+          foundVersion,
+          expectedVersion: pkg.version,
+          context: sanitizeText(context, 100),
+        });
+      };
+
+      const explicitRe =
+        /\b(?:current|latest|active|installed|package|release)\s+version\s*(?:is|:|=)?\s*`?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)`?\b/gi;
+      let m;
+      while ((m = explicitRe.exec(line)) !== null) {
+        recordHit(m[1], m[0]);
+      }
+
+      if (!inFence) {
+        const headerVerMatch = line.match(
+          /^\s*(?:version|release)\s*:\s*["'`]?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)["'`]?\s*$/i
+        );
+        if (headerVerMatch) {
+          recordHit(headerVerMatch[1], line.trim());
+        }
+      }
+
+      if (pkgInstallRe) {
+        pkgInstallRe.lastIndex = 0;
+        while ((m = pkgInstallRe.exec(line)) !== null) {
+          recordHit(m[1], m[0]);
+        }
+        pkgInstallRe.lastIndex = 0;
+      }
+    }
+  }
+  return findings;
+}
+
+/**
+ * Deterministic local relative-link and Markdown heading anchor verifier (zero network I/O).
  */
 function runLocalLinkCheck(kbDocs, resolvedRoot, enclave) {
   const brokenLinks = [];
   let remoteLinksSkipped = 0;
+  const anchorCache = new Map();
+
+  const getFileAnchors = (absPath, preloadedContent = null) => {
+    if (anchorCache.has(absPath)) return anchorCache.get(absPath);
+    let text = preloadedContent;
+    if (text === null) {
+      try {
+        text = readRegularFileBounded(absPath, {
+          maxBytes: MAX_KB_FILE_BYTES,
+          baseDir: resolvedRoot,
+          label: 'link target markdown',
+        });
+      } catch {
+        anchorCache.set(absPath, null);
+        return null;
+      }
+    }
+    const set = extractMarkdownAnchors(text);
+    anchorCache.set(absPath, set);
+    return set;
+  };
+
+  for (const doc of kbDocs) {
+    anchorCache.set(doc.absPath, extractMarkdownAnchors(doc.content));
+  }
 
   for (const doc of kbDocs) {
     const links = extractMarkdownLinks(doc.content);
@@ -1175,10 +1357,35 @@ function runLocalLinkCheck(kbDocs, resolvedRoot, enclave) {
         remoteLinksSkipped += 1;
         continue;
       }
-      if (/^(?:mailto:|tel:|javascript:|data:|#)/i.test(target)) {
+      if (/^(?:mailto:|tel:|javascript:|data:)/i.test(target)) {
         continue;
       }
-      const pathPart = target.split('#')[0].split('?')[0];
+
+      const hashIdx = target.indexOf('#');
+      const rawFragment = hashIdx >= 0 ? target.slice(hashIdx + 1).trim() : '';
+      const pathPart = (hashIdx >= 0 ? target.slice(0, hashIdx) : target).split('?')[0];
+
+      // Same-file Markdown heading anchor link (`#section-slug`)
+      if (!pathPart && rawFragment) {
+        let decodedAnchor = rawFragment;
+        try {
+          decodedAnchor = decodeURIComponent(rawFragment);
+        } catch {
+          // keep raw fragment
+        }
+        const normalizedAnchor = decodedAnchor.toLowerCase();
+        const selfAnchors = getFileAnchors(doc.absPath, doc.content);
+        if (selfAnchors && !selfAnchors.has(normalizedAnchor)) {
+          brokenLinks.push({
+            file: doc.relPath,
+            line: link.line,
+            target: `#${rawFragment}`,
+            status: 'stale-anchor',
+            detail: `Heading anchor "#${rawFragment}" not found in ${doc.relPath}`,
+          });
+        }
+        continue;
+      }
       if (!pathPart) continue;
 
       const baseDir = path.dirname(doc.absPath);
@@ -1203,6 +1410,23 @@ function runLocalLinkCheck(kbDocs, resolvedRoot, enclave) {
             status: 'missing',
             detail: 'Local target does not exist',
           });
+        } else if (rawFragment && st.isFile() && KB_EXTENSIONS.has(path.extname(candidate).toLowerCase())) {
+          let decodedAnchor = rawFragment;
+          try {
+            decodedAnchor = decodeURIComponent(rawFragment);
+          } catch {
+            // keep raw fragment
+          }
+          const targetAnchors = getFileAnchors(candidate);
+          if (targetAnchors && !targetAnchors.has(decodedAnchor.toLowerCase())) {
+            brokenLinks.push({
+              file: doc.relPath,
+              line: link.line,
+              target: `${pathPart}#${rawFragment}`,
+              status: 'stale-anchor',
+              detail: `Heading anchor "#${rawFragment}" not found in ${toPosixRel(resolvedRoot, candidate)}`,
+            });
+          }
         }
       } catch (err) {
         brokenLinks.push({
@@ -1517,6 +1741,7 @@ function enforceKbDriftByteCap(payload, maxBytes = MAX_JSON_OUTPUT_BYTES) {
     staleLabels: Array.isArray(payload.staleLabels) ? payload.staleLabels.slice() : [],
     falseCertHits: Array.isArray(payload.falseCertHits) ? payload.falseCertHits.slice() : [],
     brokenLinks: Array.isArray(payload.brokenLinks) ? payload.brokenLinks.slice() : [],
+    versionSkew: Array.isArray(payload.versionSkew) ? payload.versionSkew.slice() : [],
   };
 
   const measure = () => Buffer.byteLength(JSON.stringify(out), 'utf8');
@@ -1524,7 +1749,7 @@ function enforceKbDriftByteCap(payload, maxBytes = MAX_JSON_OUTPUT_BYTES) {
     return out;
   }
 
-  const listKeys = ['driftedFlags', 'missingErrors', 'staleLabels', 'falseCertHits', 'brokenLinks'];
+  const listKeys = ['driftedFlags', 'missingErrors', 'staleLabels', 'falseCertHits', 'brokenLinks', 'versionSkew'];
 
   // First shrink long per-item `files` arrays inside findings if present
   let shrankFiles = false;
@@ -1583,6 +1808,7 @@ function enforceKbDriftByteCap(payload, maxBytes = MAX_JSON_OUTPUT_BYTES) {
       staleLabelsCount: Number(out.summary.staleLabelsCount) || 0,
       falseCertHitsCount: Number(out.summary.falseCertHitsCount) || 0,
       brokenLinksCount: Number(out.summary.brokenLinksCount) || 0,
+      versionSkewCount: Number(out.summary.versionSkewCount) || 0,
       clean: Boolean(out.summary.clean),
     },
     driftedFlags: [],
@@ -1590,6 +1816,7 @@ function enforceKbDriftByteCap(payload, maxBytes = MAX_JSON_OUTPUT_BYTES) {
     staleLabels: [],
     falseCertHits: [],
     brokenLinks: [],
+    versionSkew: [],
     fullReportPath: out.fullReportPath ? truncateUtf8(String(out.fullReportPath), 120) : null,
     truncated: true,
   };
@@ -1608,6 +1835,7 @@ function enforceKbDriftByteCap(payload, maxBytes = MAX_JSON_OUTPUT_BYTES) {
     staleLabels: [],
     falseCertHits: [],
     brokenLinks: [],
+    versionSkew: [],
     fullReportPath: null,
     truncated: true,
   };
@@ -1774,12 +2002,15 @@ function runKbDrift(options = {}) {
     resolvedRoot,
   });
 
+  const versionSkew = scanVersionSkew(kbDocs, resolvedRoot);
+
   const clean =
     driftedFlags.length === 0 &&
     missingErrors.length === 0 &&
     staleLabels.length === 0 &&
     falseCertHits.length === 0 &&
-    linkRes.brokenLinks.length === 0;
+    linkRes.brokenLinks.length === 0 &&
+    versionSkew.length === 0;
 
   let fullReportPath = null;
   if (options.writeReport !== false) {
@@ -1812,6 +2043,7 @@ function runKbDrift(options = {}) {
         staleLabelsCount: staleLabels.length,
         falseCertHitsCount: falseCertHits.length,
         brokenLinksCount: linkRes.brokenLinks.length,
+        versionSkewCount: versionSkew.length,
         clean,
         enclave,
         checkLinks,
@@ -1830,6 +2062,7 @@ function runKbDrift(options = {}) {
       staleLabels,
       falseCertHits,
       brokenLinks: linkRes.brokenLinks,
+      versionSkew,
     };
 
     writeFileAtomicSafe(resolvedOut, JSON.stringify(fullReport, null, 2) + '\n', {
@@ -1857,6 +2090,7 @@ function runKbDrift(options = {}) {
       staleLabelsCount: staleLabels.length,
       falseCertHitsCount: falseCertHits.length,
       brokenLinksCount: linkRes.brokenLinks.length,
+      versionSkewCount: versionSkew.length,
       clean,
       enclave,
       checkLinks,
@@ -1873,6 +2107,7 @@ function runKbDrift(options = {}) {
     staleLabels,
     falseCertHits,
     brokenLinks: linkRes.brokenLinks,
+    versionSkew,
     fullReportPath,
     truncated: false,
   };
@@ -2055,6 +2290,8 @@ module.exports = {
   verifyTokensPureNode,
   verifyTokensWithRg,
   extractMarkdownLinks,
+  extractMarkdownAnchors,
+  scanVersionSkew,
   runLocalLinkCheck,
   runLinkCheck,
   runLocalReadabilitySlopLint,

@@ -41,5 +41,82 @@
     "flag": "--harness",
     "format": "csv",
     "harnesses": ["claude", "codex", "copilot", "grok", "antigravity", "gemini", "pi", "opencode", "cursor"]
+  },
+  "tooling": {
+    "schemaVersion": 1,
+    "contextBudgetBytes": 8192,
+    "enclaveSafe": true,
+    "engine": {
+      "entrypoint": "engine/support-engine.js",
+      "npmScript": "support:engine",
+      "subcommands": [
+        "kb-drift",
+        "cluster-tickets",
+        "lint-reply",
+        "correlate-repro",
+        "loop-audit",
+        "datasets",
+        "mcp",
+        "doctor"
+      ]
+    },
+    "cliTools": {
+      "installerScript": "scripts/install-tools.js",
+      "checkScript": "check:tools",
+      "installScript": "install:tools",
+      "allOptionalWithFallback": true,
+      "tools": [
+        {
+          "id": "sqlite3",
+          "category": "indexing",
+          "purpose": "FTS5 local ticket clustering index"
+        },
+        {
+          "id": "jq",
+          "category": "data",
+          "purpose": "Deterministic JSON inspection and filtering"
+        },
+        {
+          "id": "rg",
+          "category": "search",
+          "purpose": "Fast KB-vs-code drift scanning"
+        },
+        {
+          "id": "lychee",
+          "category": "kb-links",
+          "purpose": "Help Center and KB broken-link verification"
+        }
+      ]
+    },
+    "datasets": {
+      "module": "engine/datasets.js",
+      "seedDir": "engine/dataset-seeds",
+      "sha256Verified": true,
+      "offlineOnly": true,
+      "ids": [
+        "userchamp-support-taxonomy",
+        "userchamp-churn-checklists",
+        "userchamp-error-codes"
+      ]
+    },
+    "mcpConnectors": {
+      "module": "engine/mcp-connectors.js",
+      "templateDir": "mcp",
+      "mode": "read-only",
+      "enclaveBlocked": true,
+      "templates": [
+        "discord",
+        "discourse",
+        "github-issues",
+        "helpscout",
+        "intercom",
+        "linear",
+        "zendesk"
+      ]
+    },
+    "integrations": {
+      "sloptimize": "auto",
+      "graphNavigation": "auto"
+    }
   }
 }

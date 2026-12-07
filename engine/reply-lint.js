@@ -204,11 +204,15 @@ const UNVERIFIED_ETA_RULES = Object.freeze([
   },
   {
     id: 'guarantee-fix-promise',
-    re: /\b(?:guaranteed|promise|promised|100%\s+(?:sure|certain|fixed|resolved))\s+(?:to\s+be\s+)?(?:fixed|resolved|patched|shipped|released|working|solved)\b/gi,
+    re: /\b(?:guarantee(?:d)?|promise(?:d)?|100%\s+(?:sure|certain|fixed|resolved|uptime))\s+(?:(?:that\s+)?(?:this|it|we)\s+(?:will|won't)\s+(?:be\s+)?|(?:to\s+(?:be\s+)?)?)(?:fixed|fix|resolved|resolve|patched|patch|shipped|ship|released|release|working|solved|never\s+happen|not\s+happen|refund|credit)\b/gi,
+  },
+  {
+    id: 'guaranteed-outcome-promise',
+    re: /\b(?:we|i)\s+(?:can\s+)?(?:guarantee|promise)\s+(?:a\s+)?(?:full\s+refund|sla\s+credit|100%\s+uptime|zero\s+downtime|immediate\s+fix|no\s+data\s+loss)\b/gi,
   },
   {
     id: 'will-fix-timeframe',
-    re: /\b(?:will|is\s+going\s+to|we(?:'ll|\s+will)|this\s+will|it\s+will)\s+(?:be\s+)?(?:fixed|resolved|patched|shipped|released|deployed|live)\s+(?:by\s+|in\s+|within\s+|on\s+|next\s+|this\s+|tomorrow|today|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|eod|end\s+of\s+(?:the\s+)?(?:day|week|month)|\d+\s+(?:minutes?|hours?|days?|weeks?))/gi,
+    re: /\b(?:will|is\s+going\s+to|we(?:'ll|\s+will)|this\s+will|it\s+will)\s+(?:(?:be\s+)?(?:fixed|resolved|patched|shipped|released|deployed|live)|(?:fix|resolve|patch|ship|release|deploy)\s+(?:this|it|the\s+(?:bug|issue|problem)))\s+(?:by\s+|in\s+|within\s+|on\s+|next\s+|this\s+|tomorrow|today|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|eod|end\s+of\s+(?:the\s+)?(?:day|week|month)|\d+\s+(?:minutes?|hours?|days?|weeks?))/gi,
   },
   {
     id: 'will-ship-timeframe',
@@ -216,12 +220,12 @@ const UNVERIFIED_ETA_RULES = Object.freeze([
   },
   {
     id: 'explicit-eta-commitment',
-    re: /\b(?:eta|estimated\s+fix|target\s+fix|fix\s+eta)\s*(?:is|:)\s*(?:today|tomorrow|tonight|eod|this\s+week|next\s+week|\d+\s*(?:m|min|mins|minutes?|h|hr|hrs|hours?|d|days?|weeks?)|[a-z]{3,9}\s+\d{1,2}|\d{4}-\d{2}-\d{2})\b/gi,
+    re: /\b(?:eta|estimated\s+fix|target\s+fix|fix\s+eta)\s*(?:is|:)\s*(?:today|tomorrow|tonight|eod|end\s+of\s+(?:the\s+)?(?:day|week|month)|this\s+week|next\s+week|\d+\s*(?:m|min|mins|minutes?|h|hr|hrs|hours?|d|days?|weeks?)|[a-z]{3,9}\s+\d{1,2}|\d{4}-\d{2}-\d{2})\b/gi,
   },
 ]);
 
 const NEGATION_PREFIX_RE =
-  /\b(?:cannot|can't|can\s+not|won't|will\s+not|do\s+not|don't|no|not\s+yet|unable\s+to|never)\s+(?:(?:make|give|provide|offer|confirm|promise|guarantee|commit(?:\s+to)?|say|know)\s+)?(?:(?:that|if|whether|an?|the)\s+)?(?:(?:it|this|fix|patch|release)\s+)?$/i;
+  /\b(?:cannot|can't|can\s+not|won't|will\s+not|do\s+not|don't|aren't\s+able\s+to|not\s+able\s+to|no|not\s+yet|unable\s+to|never)\s+(?:(?:make|give|provide|offer|confirm|promise|guarantee|commit(?:\s+to)?|say|know|have)\s+)?(?:(?:that|if|whether|an?|the|any|confirmed|verified|exact)\s+)?(?:(?:it|this|fix|patch|release|eta)\s+)?$/i;
 
 const ACTIONABLE_STEP_VERB_RE =
   /\b(?:run|execute|set|change|update|restart|reload|clear|delete|remove|add|configure|pass|enable|disable|verify|replace|install|upgrade|downgrade|open|click|select|toggle|edit|export|unset|retry|reinstall|create|move|copy|reproduced|workaround|caused\s+by|because|happens\s+when|triggers\s+when)\b/i;
@@ -630,7 +634,7 @@ function scanSlopLinksAndEtas(rawText, options = {}) {
           findings.push({
             category: 'unverified-eta',
             rule: rule.id,
-            severity: 'error',
+            severity: 'block',
             line: idx + 1,
             match: safeMatch,
             message: `Unverified ETA or guarantee promise ("${safeMatch}") without --repro-verified.`,

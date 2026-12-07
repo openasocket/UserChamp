@@ -144,6 +144,11 @@ function truncateUtf8(str, maxBytes) {
 
 function sqlQuote(value) {
   const cleaned = String(value == null ? '' : value).replace(/\0/g, '');
+  // Encode multiline strings as single-line SQLite hex blobs cast to TEXT so stdin SQL
+  // stays strictly single-line and immune to sqlite3 dot-command (.shell/.system/.load) injection.
+  if (cleaned.includes('\n') || cleaned.includes('\r')) {
+    return `CAST(X'${Buffer.from(cleaned, 'utf8').toString('hex')}' AS TEXT)`;
+  }
   return `'${cleaned.replace(/'/g, "''")}'`;
 }
 
@@ -722,12 +727,17 @@ function runSqliteScript(sqlitePath, resolvedDb, sqlScript, options = {}) {
 
 function buildFtsMatchExpression(tokens) {
   const safeTerms = [];
+  const seen = new Set();
   for (const tok of tokens) {
-    const clean = String(tok || '').replace(/[^a-z0-9_]/gi, '');
-    if (clean.length >= 2) {
-      safeTerms.push(`"${clean}"`);
+    const parts = String(tok || '').toLowerCase().split(/[^a-z0-9_]+/);
+    for (const part of parts) {
+      if (part.length >= 2 && !seen.has(part)) {
+        seen.add(part);
+        safeTerms.push(`"${part}"`);
+        if (safeTerms.length >= 10) break;
+      }
     }
-    if (safeTerms.length >= 8) break;
+    if (safeTerms.length >= 10) break;
   }
   return safeTerms.join(' OR ');
 }
@@ -837,8 +847,8 @@ function indexAndScoreWithSqliteFts5(prepared, options = {}) {
     const matchExpr = buildFtsMatchExpression(prepared[i].topTokens);
     if (!matchExpr) continue;
     queryLines.push(
-      `SELECT ${sqlQuote(String(i))}, ticket_id, bm25(tickets_fts, 2.0, 1.0, 1.5) ` +
-        `FROM tickets_fts WHERE tickets_fts MATCH ${sqlQuote(matchExpr)} LIMIT 32;`
+      `SELECT ${sqlQuote(String(i))}, ticket_id, bm25(tickets_fts, 0.0, 2.0, 1.0, 1.5) AS score ` +
+        `FROM tickets_fts WHERE tickets_fts MATCH ${sqlQuote(matchExpr)} ORDER BY score ASC LIMIT 64;`
     );
   }
 

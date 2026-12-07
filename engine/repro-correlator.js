@@ -423,10 +423,36 @@ function scrubRawLogText(rawText, options = {}) {
 // 2. Extraction from Scrubbed Text (Stack Frames, Exceptions, Symbols, Codes)
 // ---------------------------------------------------------------------------
 
+const ANSI_ESCAPE_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/g;
+
+const INTERNAL_RUST_SYMBOL_RE = /^(?:std|core|alloc|proc_macro|test)::|^(?:rust_begin_unwind|__rust_start_panic|__rust_try|_start|__libc_start_main)\b/;
+const INTERNAL_GO_SYMBOL_RE = /^(?:runtime|runtime\/[a-z0-9_]+|syscall|reflect|testing|internal\/[a-z0-9_/]+)\./;
+const INTERNAL_JVM_SYMBOL_RE = /^(?:java\.|javax\.|sun\.|jdk\.|org\.junit\.)/;
+
 function normalizeFrameSymbol(rawSymbol) {
   let s = String(rawSymbol || '').trim();
   if (!s || s === '[redacted]') return null;
   s = s.replace(/^async\s+/i, '').replace(/^new\s+/i, '').trim();
+  // Strip Java 9+ module/classloader prefix (e.g. `app//com.acme.Auth.verify` or `java.base/java.lang.Thread.run`)
+  s = s.replace(/^[A-Za-z0-9_.-]*\/\/(?=[A-Za-z0-9_.$])/, '');
+  // Strip Rust trait-impl angle-bracket wrappers like `<my_crate::Worker as core::ops::FnOnce<()>>::call_once`
+  const rustTraitMatch = s.match(/^<([^>\s]+)\s+as\s+[^>]+>::([A-Za-z_][A-Za-z0-9_:]*)$/);
+  if (rustTraitMatch) {
+    s = `${rustTraitMatch[1]}::${rustTraitMatch[2]}`;
+  }
+  // Strip Rust trailing symbol hash `::h0123456789abcdef`
+  s = s.replace(/::h[0-9a-f]{16}$/i, '');
+  // Normalize Go receiver syntax `pkg/path.(*Handler).ServeWebhook` -> `Handler.ServeWebhook`
+  const goRecvMatch = s.match(/(?:^|\/)([A-Za-z0-9_.-]+)\.\(\*?([A-Za-z_][A-Za-z0-9_]*)\)\.([A-Za-z_][A-Za-z0-9_]*)$/);
+  if (goRecvMatch) {
+    s = `${goRecvMatch[2]}.${goRecvMatch[3]}`;
+  } else {
+    // Strip Go package path prefix before final `pkg.Func`
+    const goPkgMatch = s.match(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]*\/([A-Za-z0-9_-]+\.[A-Za-z_][A-Za-z0-9_]*)$/);
+    if (goPkgMatch) {
+      s = goPkgMatch[1];
+    }
+  }
   // Strip `[as alias]` suffixes while keeping the primary identifier
   const aliasMatch = s.match(/^([^\s\[]+)\s+\[as\s+([^\]]+)\]$/);
   if (aliasMatch) {
@@ -435,6 +461,9 @@ function normalizeFrameSymbol(rawSymbol) {
   // Remove leading punctuation or quotes
   s = s.replace(/^["'`(<]+|["'`)>]+$/g, '').trim();
   if (!s || s.includes('[redacted]')) return null;
+  if (INTERNAL_RUST_SYMBOL_RE.test(s) || INTERNAL_GO_SYMBOL_RE.test(s) || INTERNAL_JVM_SYMBOL_RE.test(s)) {
+    return null;
+  }
   if (!/^[A-Za-z_$][A-Za-z0-9_$.:-]{1,96}$/.test(s)) return null;
   if (GENERIC_SYMBOLS.has(s.toLowerCase())) return null;
   return s;
@@ -470,12 +499,16 @@ function normalizeFrameFilePath(rawPath) {
     return { path: null, redactedPath: p.includes('[redacted]'), internal: false };
   }
 
-  // Node / runtime internals and third-party node_modules are marked internal
+  // Node / runtime internals and third-party node_modules / stdlib paths are marked internal
   if (
     p.startsWith('node:') ||
     p.startsWith('internal/') ||
     p.includes('/node_modules/') ||
     p.startsWith('node_modules/') ||
+    p.startsWith('/rustc/') ||
+    p.includes('/.cargo/registry/') ||
+    p.startsWith('/usr/local/go/src/') ||
+    p.startsWith('/usr/lib/go/src/') ||
     p === '<anonymous>' ||
     p === 'native'
   ) {
@@ -569,7 +602,7 @@ function extractSignalsFromScrubbedLog(scrubbedText) {
   const symbolsSet = new Set();
 
   const pathLineRe = new RegExp(
-    `(?:^|[\\s(\\[{"'=,])([A-Za-z0-9_./-]+\\.(?:${CODE_FILE_EXT_PATTERN})):(\\d+)(?::(\\d+))?(?=[\\s)\\]}"',;]|$)`,
+    `(?:^|[\\s(\\[{"'=,])([A-Za-z0-9_./-]+\\.(?:${CODE_FILE_EXT_PATTERN})):(\\d+)(?::(\\d+))?(?=[\\s)\\]}"',;:]|$)`,
     'g'
   );
 
@@ -682,19 +715,23 @@ function extractSignalsFromScrubbedLog(scrubbedText) {
       continue;
     }
 
-    // 4. Java / Kotlin stack frame:
+    // 4. Java / Kotlin / Scala stack frame:
     //    `    at com.acme.AuthService.verifyToken(AuthService.java:84)`
+    //    `    at app//com.acme.AuthService.verifyToken(AuthService.kt:52)`
+    //    `    at com.acme.AuthService.verifyToken(Unknown Source)`
     const javaMatch = line.match(
-      /^\s*at\s+([A-Za-z0-9_.$]+)\(([A-Za-z0-9_.-]+\.(?:java|kt|scala)):(\d+)\)\s*$/
+      /^\s*at\s+((?:[A-Za-z0-9_.-]*\/\/)?[A-Za-z0-9_.$]+)\((?:([A-Za-z0-9_.-]+\.(?:java|kt|kts|scala)):(\d+)|(Unknown Source|Native Method))\)\s*$/
     );
     if (javaMatch) {
       const symbol = normalizeFrameSymbol(javaMatch[1]);
-      const normPath = normalizeFrameFilePath(javaMatch[2]);
+      const normPath = javaMatch[2]
+        ? normalizeFrameFilePath(javaMatch[2])
+        : { path: null, redactedPath: false, internal: false };
       if (!normPath.internal && (normPath.path || symbol)) {
         pushFrame({
           symbol,
           file: normPath.path,
-          line: parseLineNum(javaMatch[3]),
+          line: javaMatch[3] ? parseLineNum(javaMatch[3]) : null,
           column: null,
           kind: 'jvm',
           redactedPath: normPath.redactedPath,
@@ -703,9 +740,106 @@ function extractSignalsFromScrubbedLog(scrubbedText) {
       continue;
     }
 
-    // 5. Exception header line (JS/Python/Java/Rust/Go/Generic)
+    // 4b. Rust backtrace frame (numbered 2-line format):
+    //     `   0: my_crate::auth::verify_signature`
+    //     `             at ./src/auth/token.rs:42:9` (or `at [redacted]`)
+    const rustNumMatch = line.match(/^\s*\d+:\s+(?:0x[0-9a-f]+\s+-\s+)?([^\s].{1,180})$/);
+    if (rustNumMatch && (rustNumMatch[1].includes('::') || (idx + 1 < lines.length && /^\s+at\s+/.test(lines[idx + 1])))) {
+      const rawRustSym = rustNumMatch[1].trim();
+      const symbol = normalizeFrameSymbol(rawRustSym);
+      const nextLine = idx + 1 < lines.length ? lines[idx + 1] : '';
+      const rustAtLoc = nextLine.match(/^\s+at\s+([^\s()]+?):(\d+)(?::(\d+))?\s*$/);
+      const rustAtRedacted = !rustAtLoc && /^\s+at\s+.*\[redacted\]/.test(nextLine);
+      if (rustAtLoc) {
+        const normPath = normalizeFrameFilePath(rustAtLoc[1]);
+        if (!normPath.internal && (normPath.path || symbol)) {
+          pushFrame({
+            symbol,
+            file: normPath.path,
+            line: normPath.path ? parseLineNum(rustAtLoc[2]) : null,
+            column: normPath.path ? parseLineNum(rustAtLoc[3]) : null,
+            kind: 'rust',
+            redactedPath: normPath.redactedPath,
+          });
+        }
+        idx += 1;
+        continue;
+      }
+      if (rustAtRedacted) {
+        if (symbol) {
+          pushFrame({
+            symbol,
+            file: null,
+            line: null,
+            column: null,
+            kind: 'rust',
+            redactedPath: true,
+          });
+        }
+        idx += 1;
+        continue;
+      }
+      if (symbol) {
+        pushFrame({
+          symbol,
+          file: null,
+          line: null,
+          column: null,
+          kind: 'rust',
+          redactedPath: false,
+        });
+        continue;
+      }
+    }
+
+    // 4c. Go goroutine stack frame (2-line format):
+    //     `github.com/acme/svc/internal/auth.VerifySessionToken(0xc00012a000)`
+    //     `    /app/internal/auth/session.go:84 +0x1a4` (or `[redacted]`)
+    const goFnMatch = line.match(
+      /^\s*([A-Za-z0-9_./-]+(?:\.\(\*?[A-Za-z_][A-Za-z0-9_]*\))?\.[A-Za-z_][A-Za-z0-9_]*)\([^\n]*\)\s*$/
+    );
+    if (goFnMatch && idx + 1 < lines.length) {
+      const nextLine = lines[idx + 1];
+      const goLocMatch = nextLine.match(/^\s+([^\s:]+\.go):(\d+)(?:\s+\+0x[0-9a-f]+)?\s*$/);
+      const goRedactedMatch = !goLocMatch && /^\s+\[redacted\](?::(\d+))?(?:\s+\+0x[0-9a-f]+)?\s*$/.test(nextLine);
+      if (goLocMatch || goRedactedMatch) {
+        const symbol = normalizeFrameSymbol(goFnMatch[1]);
+        const normPath = goLocMatch
+          ? normalizeFrameFilePath(goLocMatch[1])
+          : { path: null, redactedPath: true, internal: false };
+        if (!normPath.internal && (normPath.path || symbol)) {
+          pushFrame({
+            symbol,
+            file: normPath.path,
+            line: goLocMatch && normPath.path ? parseLineNum(goLocMatch[2]) : null,
+            column: null,
+            kind: 'go',
+            redactedPath: normPath.redactedPath,
+          });
+        }
+        idx += 1;
+        continue;
+      }
+    }
+
+    // 5. Exception / panic header line (JS/Python/Java/Rust/Go/Generic)
+    const rustPanicMatch = line.match(/^\s*thread\s+'([^']{1,64})'\s+panicked\s+at\s+(.{1,220})$/);
+    if (rustPanicMatch && exceptions.length < MAX_EXTRACTED_EXCEPTIONS) {
+      const excName = 'RustPanic';
+      const excMsg = sanitizeText(rustPanicMatch[2], 140);
+      const excKey = `${excName}:${excMsg.toLowerCase()}`;
+      if (!seenExceptions.has(excKey)) {
+        seenExceptions.add(excKey);
+        exceptions.push({
+          name: excName,
+          message: excMsg,
+          line: lineNum,
+        });
+      }
+    }
+
     const excMatch = line.match(
-      /^\s*(?:Uncaught\s+)?([A-Z][A-Za-z0-9_.]*(?:Error|Exception|Fault|Panic)|panic)\s*:\s*(.{1,220})$/
+      /^\s*(?:Uncaught\s+|Caused by:\s+)?((?:[a-z][A-Za-z0-9_]*\.)*[A-Z][A-Za-z0-9_.]*(?:Error|Exception|Fault|Panic)|panic|fatal error)\s*:\s*(.{1,220})$/
     );
     if (excMatch && exceptions.length < MAX_EXTRACTED_EXCEPTIONS) {
       const excName = sanitizeText(excMatch[1], 64);
@@ -1502,6 +1636,12 @@ function mapSignalsToSource(signals, options) {
 // 5. Read-Only Git Log Correlation (`git log -n 5 --oneline -- <files>`)
 // ---------------------------------------------------------------------------
 
+function scrubCommitSubject(rawSubject) {
+  const noAnsi = String(rawSubject || '').replace(ANSI_ESCAPE_RE, '');
+  const scrubbed = scrubRawLogText(noAnsi, { source: 'git-commit-subject' }).text;
+  return sanitizeText(scrubbed, 140);
+}
+
 function correlateRecentCommits(resolvedRoot, matchedFiles, options = {}) {
   const { env = process.env, spawnFn = spawnSync, findExecutableFn = findExecutable, noGit = false } = options;
   if (noGit || !Array.isArray(matchedFiles) || matchedFiles.length === 0) {
@@ -1515,15 +1655,38 @@ function correlateRecentCommits(resolvedRoot, matchedFiles, options = {}) {
 
   const safeFiles = matchedFiles
     .map((m) => (typeof m === 'string' ? m : m.file))
-    .filter((f) => typeof f === 'string' && isSafeRepoRelativePath(f) && !f.startsWith('-'))
+    .filter(
+      (f) =>
+        typeof f === 'string' &&
+        isSafeRepoRelativePath(f) &&
+        !f.startsWith('-') &&
+        !f.startsWith(':')
+    )
     .slice(0, MAX_GIT_FILES);
 
   if (safeFiles.length === 0) {
     return { recentCommits: [], gitChecked: false };
   }
 
-  const cleanEnv = scrubChildEnv(env);
-  const args = ['log', '-n', String(MAX_GIT_COMMITS), '--oneline', '--', ...safeFiles];
+  const cleanEnv = {
+    ...scrubChildEnv(env),
+    GIT_TERMINAL_PROMPT: '0',
+  };
+  const args = [
+    '--no-pager',
+    '--literal-pathspecs',
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    'core.pager=cat',
+    'log',
+    '-n',
+    String(MAX_GIT_COMMITS),
+    '--oneline',
+    '--no-decorate',
+    '--',
+    ...safeFiles,
+  ];
   const inv = resolveWindowsSafeInvocation(gitPath, args, cleanEnv);
 
   const res = spawnFn(inv.binary, inv.args, {
@@ -1552,7 +1715,7 @@ function correlateRecentCommits(resolvedRoot, matchedFiles, options = {}) {
     seenHashes.add(hash);
     commits.push({
       hash,
-      subject: sanitizeText(m[2], 140),
+      subject: scrubCommitSubject(m[2]),
     });
     if (commits.length >= MAX_GIT_COMMITS) break;
   }

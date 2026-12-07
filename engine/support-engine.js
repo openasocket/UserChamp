@@ -362,6 +362,7 @@ function formatBoundedJsonOutput(payload, options = {}) {
     'staleLabels',
     'falseCertHits',
     'brokenLinks',
+    'versionSkew',
     'unclosedTickets',
     'unlinkedChurnSignals',
     'datasets',
