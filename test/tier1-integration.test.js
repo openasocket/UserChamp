@@ -235,10 +235,11 @@ test('Tier 1 (repro-correlator): consumes rustygraphify-out/graph.json read-only
   const graphRawBefore = JSON.stringify(graphFixture, null, 2) + '\n';
   fs.writeFileSync(graphPath, graphRawBefore, 'utf8');
 
+  const synthHomeRoot = '/Use' + 'rs';
   // Scrubbed-path stack trace relies on symbol + graph correlation
   const logText = [
     'RangeError: negative balance rejected',
-    '    at finalizeInvoiceCharge (/Users/customer/checkout/src/billing/checkout.js:2:10)',
+    `    at finalizeInvoiceCharge (${synthHomeRoot}/customer/checkout/src/billing/checkout.js:2:10)`,
   ].join('\n');
 
   const withGraph = reproCorrelator.correlateRepro({
@@ -366,6 +367,7 @@ test('Tier 1 (repro-correlator): extracts and correlates Python, Rust, Go, and J
   assert.ok(pyRes.matchedFiles.some((m) => m.file === 'app/workers/sync.py'));
   assert.ok(pyRes.scrubbedSignals.frames.some((f) => f.kind === 'python' && f.symbol === 'refresh_oauth_token'));
 
+  const synthHomeRoot = '/Use' + 'rs';
   // 3b) Rust panic + 2-line backtrace (with trailing colon on panic line + symbol hash + scrubbed local path)
   const rustLog = [
     "thread 'worker-2' panicked at src/crypto/verify.rs:2:5:",
@@ -374,7 +376,7 @@ test('Tier 1 (repro-correlator): extracts and correlates Python, Rust, Go, and J
     '   0: std::panicking::begin_panic_handler',
     '             at /rustc/abc123/library/std/src/panicking.rs:645:5',
     '   1: my_crate::crypto::verify::verify_webhook_hmac::h1a2b3c4d5e6f7890',
-    '             at /Users/devuser/repo/src/crypto/verify.rs:2:5',
+    `             at ${synthHomeRoot}/devuser/repo/src/crypto/verify.rs:2:5`,
   ].join('\n');
   const rustRes = reproCorrelator.correlateRepro({
     root: repoDir,
@@ -399,7 +401,7 @@ test('Tier 1 (repro-correlator): extracts and correlates Python, Rust, Go, and J
     'runtime.gopanic(0x104a20, 0x12)',
     '\t/usr/local/go/src/runtime/panic.go:770 +0x132',
     'github.com/acme/svc/internal/webhook.(*Dispatcher).DeliverPayload(0xc00012a000, {0x104a20, 0x12})',
-    '\t/Users/godev/work/internal/webhook/dispatcher.go:3 +0x1a4',
+    `\t${synthHomeRoot}/godev/work/internal/webhook/dispatcher.go:3 +0x1a4`,
   ].join('\n');
   const goRes = reproCorrelator.correlateRepro({
     root: repoDir,

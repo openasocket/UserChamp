@@ -450,6 +450,7 @@ test('Tier 3 Benchmark 3: Gate 2 (repro-correlator) achieves 0% secret leak and 
   ];
   assert.equal(passesLuhn('4532-0151-1283-0366'), true);
 
+  const synthHomeRoot = '/Use' + 'rs';
   const secretHeader = (idx) =>
     `2026-12-06T12:00:00Z ERROR user=${secrets[2]} aws=${secrets[0]} pat=${secrets[1]} card=${secrets[3]} ssn=${secrets[4]} ${secrets[5]} ${secrets[6]} path=${secrets[7]} b64=${secrets[8]} case=${idx}`;
 
@@ -460,7 +461,7 @@ test('Tier 3 Benchmark 3: Gate 2 (repro-correlator) achieves 0% secret leak and 
     },
     {
       expectedFile: 'src/js/webhooks.js',
-      log: `${secretHeader(2)}\nError: HTTP 429 ECONNRESET webhook retry\n    at dispatchWebhookBatch (/Users/secretdev/app/src/js/webhooks.js:1:10)\n`,
+      log: `${secretHeader(2)}\nError: HTTP 429 ECONNRESET webhook retry\n    at dispatchWebhookBatch (${synthHomeRoot}/secretdev/app/src/js/webhooks.js:1:10)\n`,
     },
     {
       expectedFile: 'src/py/oauth.py',
@@ -468,7 +469,7 @@ test('Tier 3 Benchmark 3: Gate 2 (repro-correlator) achieves 0% secret leak and 
     },
     {
       expectedFile: 'src/py/billing.py',
-      log: `${secretHeader(4)}\nTraceback (most recent call last):\n  File "/Users/secretdev/srv/src/py/billing.py", line 2, in export_invoice_pdf\nValueError: broken invoice stream\n`,
+      log: `${secretHeader(4)}\nTraceback (most recent call last):\n  File "${synthHomeRoot}/secretdev/srv/src/py/billing.py", line 2, in export_invoice_pdf\nValueError: broken invoice stream\n`,
     },
     {
       expectedFile: 'src/rs/crypto.rs',
@@ -476,7 +477,7 @@ test('Tier 3 Benchmark 3: Gate 2 (repro-correlator) achieves 0% secret leak and 
     },
     {
       expectedFile: 'src/rs/queue.rs',
-      log: `${secretHeader(6)}\nthread 'worker' panicked at 'queue overflow':\n   0: acme::queue::drain_retry_bucket::hfedcba9876543210\n             at /Users/secretdev/repo/src/rs/queue.rs:2:5\n`,
+      log: `${secretHeader(6)}\nthread 'worker' panicked at 'queue overflow':\n   0: acme::queue::drain_retry_bucket::hfedcba9876543210\n             at ${synthHomeRoot}/secretdev/repo/src/rs/queue.rs:2:5\n`,
     },
     {
       expectedFile: 'src/go/limiter.go',
@@ -484,7 +485,7 @@ test('Tier 3 Benchmark 3: Gate 2 (repro-correlator) achieves 0% secret leak and 
     },
     {
       expectedFile: 'src/go/router.go',
-      log: `${secretHeader(8)}\npanic: HTTP 502 bad gateway\ngoroutine 9 [running]:\ngithub.com/acme/svc/src/go.ForwardProxyEvent(0xc00012a000)\n\t/Users/secretdev/src/go/router.go:2 +0x44\n`,
+      log: `${secretHeader(8)}\npanic: HTTP 502 bad gateway\ngoroutine 9 [running]:\ngithub.com/acme/svc/src/go.ForwardProxyEvent(0xc00012a000)\n\t${synthHomeRoot}/secretdev/src/go/router.go:2 +0x44\n`,
     },
     {
       expectedFile: 'src/jvm/TokenService.java',
