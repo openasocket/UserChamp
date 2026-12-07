@@ -704,45 +704,90 @@ ${lifebuoyEmblemSvg(theme, variant.id, 26, 22, 13.5)}
 `;
 }
 
-function buildSealSvg(theme, variant) {
-  const serif = escapeXml(FONT_SERIF);
-  const sans = escapeXml(FONT_SANS);
-  const ariaLabel = escapeXml(`UserChamp ${variant.label} Seal (${theme.name})`);
-  const topArcText = `USERCHAMP · CREW✦ · ${variant.monogram}`;
-  const bottomArcText =
-    variant.id === 'default'
-      ? 'EMPATHETIC · REPRO-VERIFIED · CLOSED-LOOP'
-      : `${variant.shortLabel} · REPRO-VERIFIED · CLOSED-LOOP`;
+function sealStar4PointsSvg(cx, cy, rOut, rIn) {
+  const pts = [];
+  for (let i = 0; i < 8; i++) {
+    const ang = -Math.PI / 2 + (i * Math.PI) / 4;
+    const rad = i % 2 === 0 ? rOut : rIn;
+    pts.push(`${(cx + Math.cos(ang) * rad).toFixed(1)},${(cy + Math.sin(ang) * rad).toFixed(1)}`);
+  }
+  return pts.join(' ');
+}
 
-  const dots = [];
-  for (let i = 0; i < 24; i++) {
-    const ang = (i * Math.PI * 2) / 24;
-    const dx = (160 + Math.cos(ang) * 140).toFixed(1);
-    const dy = (160 + Math.sin(ang) * 140).toFixed(1);
-    dots.push(`  <circle cx="${dx}" cy="${dy}" r="2.2" fill="${escapeXml(i % 2 === 0 ? theme.amber : theme.teal)}"/>`);
+function sealRosettePointsSvg(cx, cy, rOut, notches, toothDepth) {
+  const pts = [];
+  const total = notches * 2;
+  const rIn = rOut - toothDepth;
+  for (let i = 0; i < total; i++) {
+    const ang = -Math.PI / 2 + (i * Math.PI * 2) / total;
+    const rad = i % 2 === 0 ? rOut : rIn;
+    pts.push(`${(cx + Math.cos(ang) * rad).toFixed(1)},${(cy + Math.sin(ang) * rad).toFixed(1)}`);
+  }
+  return pts.join(' ');
+}
+
+function wrapSealSvgWithPngBuffer(pngBuffer, title, ariaLabel) {
+  const uri = `data:image/png;base64,${pngBuffer.toString('base64')}`;
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" ` +
+    `viewBox="0 0 512 512" role="img" aria-label="${escapeXml(ariaLabel)}">\n` +
+    `  <title>${escapeXml(title)}</title>\n` +
+    `  <image href="${uri}" x="0" y="0" width="512" height="512"/>\n` +
+    `</svg>\n`
+  );
+}
+
+function buildSealSvg(theme, variant, pngBufferOrPath = null) {
+  const title = `UserChamp ${variant.label} Verification Seal — 3-Gate Verified (${theme.name})`;
+  const ariaLabel = `UserChamp ${variant.label} 512x512 serrated tax-stamp verification seal (${theme.name}): Empathetic-Not-Robotic, Repro-Verified, Closed-Loop`;
+
+  if (Buffer.isBuffer(pngBufferOrPath)) {
+    return wrapSealSvgWithPngBuffer(pngBufferOrPath, title, ariaLabel);
+  }
+  if (typeof pngBufferOrPath === 'string' && fs.existsSync(pngBufferOrPath)) {
+    return wrapSealSvgWithPngBuffer(fs.readFileSync(pngBufferOrPath), title, ariaLabel);
   }
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" width="320" height="320" role="img" aria-label="${ariaLabel}">
-  <defs>
-    <path id="uc-seal-top" d="M 46,160 A 114,114 0 1,1 274,160"/>
-    <path id="uc-seal-bot" d="M 274,160 A 114,114 0 1,1 46,160"/>
-  </defs>
-  <circle cx="160" cy="160" r="152" fill="${escapeXml(theme.canvas)}" stroke="${escapeXml(theme.amber)}" stroke-width="4"/>
-  <circle cx="160" cy="160" r="132" fill="${escapeXml(theme.surface)}" stroke="${escapeXml(theme.teal)}" stroke-width="2"/>
-${dots.join('\n')}
-  <text font-family="${serif}" font-size="15" font-weight="700" letter-spacing="3" fill="${escapeXml(theme.ink)}">
-    <textPath href="#uc-seal-top" startOffset="50%" text-anchor="middle">${escapeXml(topArcText)}</textPath>
-  </text>
-  <text font-family="${sans}" font-size="9.5" font-weight="700" letter-spacing="1.4" fill="${escapeXml(theme.muted)}">
-    <textPath href="#uc-seal-bot" startOffset="50%" text-anchor="middle">${escapeXml(bottomArcText)}</textPath>
-  </text>
-${lifebuoyEmblemSvg(theme, variant.id, 160, 160, 82)}
+  // Fallback canonical 512x512 serrated tax-stamp vector medallion (transparent outer canvas)
+  const mono = escapeXml(FONT_MONO);
+  const isRae = variant.id === 'rae';
+  const accent = isRae ? (theme.id === 'dark' ? theme.tealDeep : theme.teal) : theme.amber;
+  const accent2 = isRae ? theme.amber : theme.teal;
+  const ribbonFill = isRae ? '#0F766E' : '#B45309';
+  const topLabel =
+    variant.id === 'default'
+      ? `USERCHAMP · ${variant.shortLabel}`
+      : `USERCHAMP · ${variant.shortLabel}`;
+  const stars = [0, 1, 5, 6, 7, 11].map((i) => {
+    const ang = (i * Math.PI * 2) / 12;
+    const sx = 256 + Math.cos(ang) * 192.5;
+    const sy = 256 + Math.sin(ang) * 192.5;
+    const col = i === 0 || i === 6 ? accent2 : accent;
+    return `  <polygon points="${sealStar4PointsSvg(sx, sy, 8.0, 2.8)}" fill="${escapeXml(col)}"/>`;
+  });
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="${escapeXml(ariaLabel)}">
+  <title>${escapeXml(title)}</title>
+  <polygon points="${sealRosettePointsSvg(256, 256, 238, 36, 16)}" fill="${escapeXml(accent)}"/>
+  <circle cx="256" cy="256" r="210" fill="${escapeXml(theme.canvas)}"/>
+  <circle cx="256" cy="256" r="203" fill="none" stroke="${escapeXml(accent2)}" stroke-width="5"/>
+  <circle cx="256" cy="256" r="182" fill="none" stroke="${escapeXml(accent)}" stroke-width="2.5"/>
+${stars.join('\n')}
+  <circle cx="256" cy="256" r="156" fill="${escapeXml(theme.surface)}" stroke="${escapeXml(accent)}" stroke-width="4.5"/>
+  <circle cx="256" cy="256" r="149" fill="none" stroke="${escapeXml(theme.ink)}" stroke-opacity="0.24" stroke-width="1.5"/>
+${lifebuoyEmblemSvg(theme, variant.id, 256, 256, 108)}
+  <rect x="103" y="54" width="306" height="40" rx="20" fill="${escapeXml(theme.canvas)}" stroke="${escapeXml(accent)}" stroke-width="3"/>
+  <text x="256" y="79" text-anchor="middle" font-family="${mono}" font-size="15" font-weight="700" fill="${escapeXml(theme.ink)}">${escapeXml(topLabel)}</text>
+  <rect x="100" y="406" width="312" height="44" rx="22" fill="${escapeXml(ribbonFill)}" stroke="${escapeXml(theme.canvas)}" stroke-width="3.5"/>
+  <polyline points="154,429 158.5,433.5 167,422.5" fill="none" stroke="#FFFFFF" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="256" y="434" text-anchor="middle" font-family="${mono}" font-size="16" font-weight="700" fill="#FFFFFF">3-GATE VERIFIED</text>
+  <polygon points="${sealStar4PointsSvg(352, 428, 7.2, 2.5)}" fill="#FFFFFF"/>
 </svg>
 `;
 }
 
 // ---------------------------------------------------------------------------
-// Orchestrator: Generate 18 Vector SVGs + 33 Portrait-Derived PNG/ICO Assets
+// Orchestrator: Generate 12 Vector SVGs + 45 Portrait-Derived PNG/SVG/ICO Assets
 // ---------------------------------------------------------------------------
 
 function writeAsset(filePath, content) {
@@ -764,11 +809,23 @@ const PORTRAIT_DERIVED_PATHS = [
   'assets/badge-rae.png',
   'assets/badge-rae-dark.png',
   'assets/seal.png',
+  'assets/seal.svg',
+  'assets/seal-light.png',
+  'assets/seal-light.svg',
   'assets/seal-dark.png',
+  'assets/seal-dark.svg',
   'assets/seal-ray.png',
+  'assets/seal-ray.svg',
+  'assets/seal-ray-light.png',
+  'assets/seal-ray-light.svg',
   'assets/seal-ray-dark.png',
+  'assets/seal-ray-dark.svg',
   'assets/seal-rae.png',
+  'assets/seal-rae.svg',
+  'assets/seal-rae-light.png',
+  'assets/seal-rae-light.svg',
   'assets/seal-rae-dark.png',
+  'assets/seal-rae-dark.svg',
   'assets/icons/icon-1024.png',
   'assets/icons/icon-512.png',
   'assets/icons/icon-192.png',
@@ -848,7 +905,7 @@ function buildAllAssets() {
       const themeSuffix = themeKey === 'dark' ? '-dark' : '';
       const stem = `${variant.suffix}${themeSuffix}`;
 
-      // 1. Lightweight Vector Emblem SVGs (logo, badge, seal)
+      // 1. Lightweight Vector Emblem SVGs (logo, badge)
       const logoSvgPath = path.join(ASSETS_DIR, `logo${stem}.svg`);
       writeAsset(logoSvgPath, buildLogoSvg(theme, variant));
       generated.push(logoSvgPath);
@@ -856,15 +913,28 @@ function buildAllAssets() {
       const badgeSvgPath = path.join(ASSETS_DIR, `badge${stem}.svg`);
       writeAsset(badgeSvgPath, buildBadgeSvg(theme, variant));
       generated.push(badgeSvgPath);
-
-      const sealSvgPath = path.join(ASSETS_DIR, `seal${stem}.svg`);
-      writeAsset(sealSvgPath, buildSealSvg(theme, variant));
-      generated.push(sealSvgPath);
     }
   }
 
-  // 2. Portrait-derived PNG logos, 2x retina badges/seals, app icons & ICO favicons
+  // 2. Portrait-derived PNG logos, 2x retina badges, canonical 512x512 serrated tax-stamp seals (PNG + paired SVG),
+  //    app icons & ICO favicons
   if (rebuildPortraitRasterAssets()) {
+    // Guarantee exact PNG/SVG parity for all 9 seal pairs even if Pillow was unavailable and PNGs were preserved
+    for (const variant of VARIANTS) {
+      for (const themeKey of ['light', 'dark']) {
+        const theme = THEMES[themeKey];
+        const stems = themeKey === 'light'
+          ? [`${variant.suffix}`, `${variant.suffix}-light`]
+          : [`${variant.suffix}-dark`];
+        for (const stem of stems) {
+          const sealPngPath = path.join(ASSETS_DIR, `seal${stem}.png`);
+          const sealSvgPath = path.join(ASSETS_DIR, `seal${stem}.svg`);
+          if (fs.existsSync(sealPngPath)) {
+            writeAsset(sealSvgPath, buildSealSvg(theme, variant, sealPngPath));
+          }
+        }
+      }
+    }
     for (const rel of PORTRAIT_DERIVED_PATHS) {
       generated.push(path.join(ROOT, rel));
     }
@@ -892,9 +962,15 @@ function buildAllAssets() {
       writeAsset(badgePngPath, encodePng(520, 44, renderBadgePngBuffer(520, 44, theme, variant.id)));
       generated.push(badgePngPath);
 
-      const sealPngPath = path.join(ASSETS_DIR, `seal${stem}.png`);
-      writeAsset(sealPngPath, encodePng(320, 320, renderSealPngBuffer(320, theme, variant.id)));
-      generated.push(sealPngPath);
+      const sealPngBuf = encodePng(512, 512, renderSealPngBuffer(512, theme, variant.id));
+      const sealStems = themeKey === 'light' ? [stem, `${variant.suffix}-light`] : [stem];
+      for (const s of sealStems) {
+        const sealPngPath = path.join(ASSETS_DIR, `seal${s}.png`);
+        const sealSvgPath = path.join(ASSETS_DIR, `seal${s}.svg`);
+        writeAsset(sealPngPath, sealPngBuf);
+        writeAsset(sealSvgPath, buildSealSvg(theme, variant, sealPngBuf));
+        generated.push(sealPngPath, sealSvgPath);
+      }
     }
   }
 

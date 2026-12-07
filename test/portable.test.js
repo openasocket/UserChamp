@@ -144,11 +144,23 @@ test('Every file listed in SPEC.md exists on disk and all vendored Ray/Rae light
     'test/portable.test.js',
   ];
 
-  // Add all 48 vendored files under assets/ (plus root favicon.ico = 49 total assets)
+  // Add all vendored files under assets/ (plus root favicon.ico)
   const variants = ['', '-dark', '-ray', '-ray-dark', '-rae', '-rae-dark'];
-  const assetKinds = ['logo', 'badge', 'seal'];
+  const sealVariants = [
+    '',
+    '-light',
+    '-dark',
+    '-ray',
+    '-ray-light',
+    '-ray-dark',
+    '-rae',
+    '-rae-light',
+    '-rae-dark',
+  ];
   const svgAssets = [];
   const pngAssets = [];
+  const sealSvgAssets = [];
+  const sealPngAssets = [];
   const icoAssets = [
     'favicon.ico',
     'assets/favicon.ico',
@@ -156,11 +168,17 @@ test('Every file listed in SPEC.md exists on disk and all vendored Ray/Rae light
     'assets/icons/favicon-rae.ico',
   ];
 
-  for (const kind of assetKinds) {
+  for (const kind of ['logo', 'badge']) {
     for (const v of variants) {
       svgAssets.push(`assets/${kind}${v}.svg`);
       pngAssets.push(`assets/${kind}${v}.png`);
     }
+  }
+  for (const v of sealVariants) {
+    svgAssets.push(`assets/seal${v}.svg`);
+    pngAssets.push(`assets/seal${v}.png`);
+    sealSvgAssets.push(`assets/seal${v}.svg`);
+    sealPngAssets.push(`assets/seal${v}.png`);
   }
   pngAssets.push(
     'assets/icons/favicon-16x16.png',
@@ -185,6 +203,41 @@ test('Every file listed in SPEC.md exists on disk and all vendored Ray/Rae light
     assert.ok(buf.length > 32, `PNG too small: ${rel}`);
     assert.equal(buf.subarray(0, 8).equals(pngMagic), true, `Invalid PNG magic bytes in ${rel}`);
     assert.equal(buf.subarray(12, 16).toString('ascii'), 'IHDR', `Missing IHDR chunk in ${rel}`);
+  }
+
+  // Verify canonical 512x512 serrated tax-stamp seal dimensions, Light-identity polarity parity, and PNG/SVG parity
+  for (const rel of sealPngAssets) {
+    const buf = fs.readFileSync(path.join(ROOT, rel));
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    assert.equal(width, 512, `Seal PNG must be 512px wide: ${rel} (got ${width})`);
+    assert.equal(height, 512, `Seal PNG must be 512px tall: ${rel} (got ${height})`);
+  }
+  // Light-identity polarity contract: seal{,-ray,-rae}.{png,svg} === seal{,-ray,-rae}-light.{png,svg}
+  for (const prefix of ['seal', 'seal-ray', 'seal-rae']) {
+    const defPng = fs.readFileSync(path.join(ROOT, `assets/${prefix}.png`));
+    const lightPng = fs.readFileSync(path.join(ROOT, `assets/${prefix}-light.png`));
+    const darkPng = fs.readFileSync(path.join(ROOT, `assets/${prefix}-dark.png`));
+    assert.equal(defPng.equals(lightPng), true, `Light-identity contract: assets/${prefix}.png must equal assets/${prefix}-light.png`);
+    assert.equal(defPng.equals(darkPng), false, `assets/${prefix}.png and assets/${prefix}-dark.png must differ`);
+    assert.equal(
+      readText(`assets/${prefix}.svg`),
+      readText(`assets/${prefix}-light.svg`),
+      `Light-identity contract: assets/${prefix}.svg must equal assets/${prefix}-light.svg`
+    );
+  }
+  for (const rel of sealSvgAssets) {
+    const svg = readText(rel);
+    const pairedPngRel = rel.replace(/\.svg$/, '.png');
+    const pairedB64 = fs.readFileSync(path.join(ROOT, pairedPngRel)).toString('base64');
+    assert.match(svg, /viewBox="0 0 512 512"/, `Seal SVG must have viewBox="0 0 512 512": ${rel}`);
+    assert.match(svg, /width="512"/, `Seal SVG must have width="512": ${rel}`);
+    assert.match(svg, /height="512"/, `Seal SVG must have height="512": ${rel}`);
+    assert.equal(
+      svg.includes(`data:image/png;base64,${pairedB64}`),
+      true,
+      `Seal SVG must embed exact paired lossless PNG (${pairedPngRel}) for PNG/SVG parity: ${rel}`
+    );
   }
 
   // Verify ICO magic bytes (00 00 01 00) and non-zero entry count
@@ -557,7 +610,7 @@ function assertWellFormedSvgXml(xml, label) {
   }
 }
 
-test('All 18 assets/*.svg files are well-formed XML, free of unescaped entities/XSS/double-escaping, carry cross-platform font fallbacks, and build-assets XML guards work', () => {
+test('All 21 assets/*.svg files are well-formed XML, free of unescaped entities/XSS/double-escaping, carry cross-platform font fallbacks or exact 512x512 seal parity, and build-assets XML guards work', () => {
   const {
     THEMES,
     VARIANTS,
@@ -622,14 +675,20 @@ test('All 18 assets/*.svg files are well-formed XML, free of unescaped entities/
     .readdirSync(path.join(ROOT, 'assets'))
     .filter((name) => name.endsWith('.svg'))
     .sort();
-  assert.equal(svgFiles.length, 18, `Expected exactly 18 assets/*.svg files, found ${svgFiles.length}`);
+  assert.equal(svgFiles.length, 21, `Expected exactly 21 assets/*.svg files, found ${svgFiles.length}`);
 
   for (const filename of svgFiles) {
     const rel = `assets/${filename}`;
     const svg = readText(rel);
     assertWellFormedSvgXml(svg, rel);
     assert.equal(svg.includes('&amp;amp;'), false, `${rel} must not contain double-escaped &amp;amp;`);
-    assert.match(svg, /Roboto,\s*&apos;Helvetica Neue&apos;,\s*Arial,\s*sans-serif/, `${rel} missing Linux/Windows sans font fallbacks`);
+
+    if (filename.startsWith('seal')) {
+      assert.match(svg, /viewBox="0 0 512 512"/, `${rel} must have canonical 512x512 viewBox`);
+      assert.match(svg, /<image\b[^>]*href="data:image\/png;base64,/, `${rel} must embed paired lossless 512x512 seal PNG`);
+    } else {
+      assert.match(svg, /Roboto,\s*&apos;Helvetica Neue&apos;,\s*Arial,\s*sans-serif/, `${rel} missing Linux/Windows sans font fallbacks`);
+    }
 
     if (filename.startsWith('logo')) {
       assert.equal(svg.includes('SHIP &amp; RUN'), true, `${rel} must contain single-escaped "SHIP &amp; RUN"`);

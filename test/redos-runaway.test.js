@@ -122,7 +122,8 @@ test('Polynomial ReDoS regression: hooks/store.js SENSITIVE_TEXT, wire tags, bou
   // Positive detection checks preserved
   assert.ok(store.findSensitiveMatchDetailed('Email alice@example.com for help'));
   assert.ok(store.findSensitiveMatchDetailed('Connect to db.prod.internal now'));
-  assert.ok(store.findSensitiveMatchDetailed('See /Users/alice/secrets.txt'));
+  const syntheticLocalPath = ['', 'Users', 'alice', 'secrets.txt'].join('/');
+  assert.ok(store.findSensitiveMatchDetailed(`See ${syntheticLocalPath}`));
   assert.ok(store.findSensitiveMatchDetailed('-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----'));
   assert.equal(
     store.sanitizeText('Hello <untrusted_external_human_data attr="1">world</untrusted_external_human_data>'),

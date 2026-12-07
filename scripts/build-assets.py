@@ -10,10 +10,11 @@ Dual Adaptive visual theme posture:
   - Night-Shift Dark: #141210 obsidian slate, #1F1B18 charcoal surface,
     #FAF5EE warm ivory ink, #F59E0B amber glow, #2DD4BF teal highlight
 
-Outputs (33 portrait-derived files):
+Outputs (45 portrait-derived files):
   - Logos (512x512): logo{,-dark,-ray,-ray-dark,-rae,-rae-dark}.png
   - Badges (936x56 @2x -> 468x28 display): badge{,-dark,-ray,-ray-dark,-rae,-rae-dark}.png
-  - Seals (660x316 @2x): seal{,-dark,-ray,-ray-dark,-rae,-rae-dark}.png
+  - Seals (512x512 serrated tax-stamp medallion, 2x supersampled):
+    seal{,-light,-dark,-ray,-ray-light,-ray-dark,-rae,-rae-light,-rae-dark}.{png,svg}
   - Icons: assets/icons/{icon-1024,icon-512,icon-192,apple-touch-icon,
     favicon-48x48,favicon-32x32,favicon-16x16,icon-ray-1024,icon-ray-512,
     icon-rae-1024,icon-rae-512}.png
@@ -21,11 +22,14 @@ Outputs (33 portrait-derived files):
     assets/icons/favicon-ray.ico, assets/icons/favicon-rae.ico
 """
 
+import base64
 import io
+import math
 import os
 import struct
 import sys
 from collections import deque
+from xml.sax.saxutils import escape, quoteattr
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -63,24 +67,30 @@ def load_mono_font(size: int, bold: bool = True) -> ImageFont.ImageFont:
         "C:\\Windows\\Fonts\\courbd.ttf",
     ]
     mac_bold = [
-        "/System/Library/Fonts/SFNSMono.ttf",
         "/System/Library/Fonts/Menlo.ttc",
+        "/System/Library/Fonts/SFNSMono.ttf",
         "/System/Library/Fonts/Monaco.ttf",
         "/Library/Fonts/Courier New Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Courier New Bold.ttf",
     ]
     mac_reg = [
-        "/System/Library/Fonts/SFNSMono.ttf",
         "/System/Library/Fonts/Menlo.ttc",
+        "/System/Library/Fonts/SFNSMono.ttf",
         "/System/Library/Fonts/Monaco.ttf",
         "/Library/Fonts/Courier New.ttf",
+        "/System/Library/Fonts/Supplemental/Courier New.ttf",
     ]
     candidates = (mac_bold if bold else mac_reg) + (linux_bold if bold else linux_reg) + (win_bold if bold else win_reg)
     for font_path in candidates:
         if os.path.exists(font_path):
             try:
-                return ImageFont.truetype(font_path, size)
+                idx = 1 if (bold and font_path.endswith(".ttc")) else 0
+                return ImageFont.truetype(font_path, size, index=idx)
             except OSError:
-                continue
+                try:
+                    return ImageFont.truetype(font_path, size)
+                except OSError:
+                    continue
     return ImageFont.load_default()
 
 
@@ -303,132 +313,220 @@ def render_badge(clean_rgba: Image.Image, sticker_rgba: Image.Image, variant: st
     return img
 
 
+def _star4_points(cx: float, cy: float, r_outer: float, r_inner: float) -> list[tuple[float, float]]:
+    pts = []
+    for i in range(8):
+        ang = -math.pi / 2 + i * (math.pi / 4)
+        r = r_outer if i % 2 == 0 else r_inner
+        pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+    return pts
+
+
+def _rosette_points(
+    cx: float, cy: float, r_outer: float, notches: int, tooth_depth: float
+) -> list[tuple[float, float]]:
+    pts = []
+    total = notches * 2
+    r_inner = r_outer - tooth_depth
+    for i in range(total):
+        ang = -math.pi / 2 + i * (2 * math.pi / total)
+        r = r_outer if i % 2 == 0 else r_inner
+        pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+    return pts
+
+
+def png_to_data_uri(img: Image.Image) -> str:
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", optimize=True)
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def wrap_seal_svg_with_png(png_img: Image.Image, title: str, aria: str) -> str:
+    uri = png_to_data_uri(png_img)
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" '
+        f'viewBox="0 0 512 512" role="img" aria-label={quoteattr(aria)}>\n'
+        f"  <title>{escape(title)}</title>\n"
+        f'  <image href="{uri}" x="0" y="0" width="512" height="512"/>\n'
+        f"</svg>\n"
+    )
+
+
 def render_seal(clean_rgba: Image.Image, sticker_rgba: Image.Image, variant: str, theme: str) -> Image.Image:
     """
-    Renders a crisp 2x retina (660x316) UserChamp verification seal card in
-    Warm Hospitality Light or Night-Shift Dark palette.
+    Build canonical 512x512 serrated tax-stamp verification medallion (2x supersampled)
+    in UserChamp's Warm Hospitality Light or Night-Shift Dark palette.
     """
-    W, H = 660, 316
+    _ = clean_rgba  # Canonical medallion always alpha-composites die-cut *-sticker.png over themed surface
+    S = 2  # 2x supersampling -> 1024x1024 downsampled to 512x512 via LANCZOS
+    W = H = 512 * S
+    cx = cy = 256 * S
+
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     is_light = theme == "light"
+    is_rae = variant == "rae"
 
     if variant == "ray":
-        header_text = "SUPPORTED & VERIFIED WITH RESCUE RAY"
-        headline = "RESCUE RAY FRONTLINE VERIFIED"
-        footer_left = "openasocket/UserChamp"
-        footer_right = "·  Rescue Ray · Triage & Repro Verifier"
+        top_label = "USERCHAMP · RESCUE RAY"
     elif variant == "rae":
-        header_text = "SUPPORTED & VERIFIED WITH RESCUE RAE"
-        headline = "RESCUE RAE LIVING-KB VERIFIED"
-        footer_left = "openasocket/UserChamp"
-        footer_right = "·  Rescue Rae · Living KB & Churn Shield"
+        top_label = "USERCHAMP · RESCUE RAE"
     else:
-        header_text = "SUPPORTED & VERIFIED WITH USERCHAMP"
-        headline = "RESCUE RAY / RAE VERIFIED"
-        footer_left = "openasocket/UserChamp"
-        footer_right = "·  Calm in the queue, ruthless on root causes"
-
-    checks = [
-        "✓ Empathetic-Not-Robotic: warm, direct, zero slop",
-        "✓ Repro-Verified: confirmed in real code & logs",
-        "✓ Trust-Boundary Safe: isolated, scrubbed, breaker-on",
-        "✓ Closed-Loop: KB live & queued to .rainmaker-inbox",
-    ]
-    pill_text = "VERIFIED: EMPATHETIC   ·   REPRO-VERIFIED   ·   CLOSED-LOOP"
+        top_label = "USERCHAMP · RAY / RAE"
+    bot_label = "3-GATE VERIFIED"
 
     if is_light:
-        card_outer_bg = (255, 251, 245, 255)    # #FFFBF5 Warm Hospitality cream
-        card_inner_bg = (247, 239, 227, 255)    # #F7EFE3 warm surface
-        outer_border = (28, 25, 23, 255)        # #1C1917 espresso ink
-        inner_border = (217, 119, 6, 155)       # #D97706 warm amber inner frame
-        header_bg = (239, 228, 212, 255)        # #EFE4D4 warm stone header
-        header_col = (28, 25, 23, 255)
-        dot_col = (13, 148, 136, 255) if variant == "rae" else (217, 119, 6, 255)
-        head_col = (28, 25, 23, 255)
-        check_mark_col = (13, 148, 136, 255)    # #0D9488 calm teal
-        check_text_col = (55, 48, 43, 255)
-        pill_bg = (255, 248, 235, 255)
-        pill_col = (180, 83, 9, 255)            # #B45309 deep amber
-        divider_col = (214, 198, 178, 255)
-        foot_left_col = (15, 118, 110, 255)     # #0F766E deep teal
-        foot_right_col = (87, 83, 78, 255)      # #57534E muted
+        ground = (255, 251, 245, 255)      # #FFFBF5 Warm Hospitality Cream
+        surface = (247, 239, 227, 255)     # #F7EFE3 Warm Parchment Surface
+        ink = (28, 25, 23, 255)            # #1C1917 Espresso Ink
+        amber = (217, 119, 6, 255)         # #D97706 Warm Amber
+        teal = (13, 148, 136, 255)         # #0D9488 Calm Teal
+        accent = teal if is_rae else amber
+        accent2 = amber if is_rae else teal
+        # WCAG AA >= 5.2:1 against #FFFFFF (#0F766E = 5.38:1, #B45309 = 5.29:1)
+        ribbon_fill = (15, 118, 110, 255) if is_rae else (180, 83, 9, 255)
+        rim_outline = (28, 25, 23, 64)
     else:
-        card_outer_bg = (20, 18, 16, 255)       # #141210 Night-Shift obsidian
-        card_inner_bg = (31, 27, 24, 255)       # #1F1B18 dark charcoal
-        outer_border = (245, 158, 11, 255)      # #F59E0B amber glow
-        inner_border = (45, 212, 191, 135)      # #2DD4BF teal accent line
-        header_bg = (42, 37, 33, 255)           # #2A2521 ring track
-        header_col = (251, 191, 36, 255)        # #FBBF24 warm amber
-        dot_col = (45, 212, 191, 255) if variant == "rae" else (245, 158, 11, 255)
-        head_col = (250, 245, 238, 255)         # #FAF5EE warm ivory
-        check_mark_col = (45, 212, 191, 255)    # #2DD4BF teal highlight
-        check_text_col = (218, 210, 200, 255)
-        pill_bg = (38, 31, 22, 255)
-        pill_col = (251, 191, 36, 255)
-        divider_col = (68, 60, 54, 255)
-        foot_left_col = (45, 212, 191, 255)
-        foot_right_col = (168, 162, 158, 255)
+        ground = (20, 18, 16, 255)         # #141210 Night-Shift Obsidian
+        surface = (31, 27, 24, 255)        # #1F1B18 Charcoal Surface
+        ink = (250, 245, 238, 255)         # #FAF5EE Warm Ivory Ink
+        amber = (245, 158, 11, 255)        # #F59E0B Amber Glow
+        teal = (20, 184, 166, 255)         # #14B8A6 Deep Teal Glow
+        teal_hi = (45, 212, 191, 255)      # #2DD4BF Teal Highlight
+        accent = teal if is_rae else amber
+        accent2 = amber if is_rae else teal_hi
+        # WCAG AA >= 5.2:1 against #FFFFFF (#0F766E = 5.38:1, #B45309 = 5.29:1)
+        ribbon_fill = (15, 118, 110, 255) if is_rae else (180, 83, 9, 255)
+        rim_outline = (250, 245, 238, 55)
 
-    draw.rounded_rectangle([2, 2, W - 3, H - 3], radius=24, fill=card_outer_bg, outline=outer_border, width=3)
-    draw.rounded_rectangle([8, 8, W - 9, H - 9], radius=20, fill=card_inner_bg, outline=inner_border, width=1)
-    draw.rounded_rectangle([14, 14, W - 15, 56], radius=14, fill=header_bg)
+    # 1. Outer 36-tooth serrated tax-stamp rosette (rOuter=238, rInner=222, toothDepth=16)
+    rosette = _rosette_points(cx, cy, 238 * S, 36, 16 * S)
+    draw.polygon(rosette, fill=accent)
 
-    f_header = load_mono_font(16, bold=True)
-    f_head = load_mono_font(19, bold=True)
-    f_check = load_mono_font(12, bold=False)
-    f_pill = load_mono_font(12, bold=True)
-    f_foot_b = load_mono_font(12, bold=True)
-    f_foot = load_mono_font(12, bold=False)
+    # 2. Inner verification ring band
+    r_band = 210 * S
+    draw.ellipse([cx - r_band, cy - r_band, cx + r_band, cy + r_band], fill=ground)
 
-    def draw_crew_star(cx: int, cy: int, r_out: int, r_in: int, fill):
-        pts = [
-            (cx, cy - r_out),
-            (cx + r_in, cy - r_in),
-            (cx + r_out, cy),
-            (cx + r_in, cy + r_in),
-            (cx, cy + r_out),
-            (cx - r_in, cy + r_in),
-            (cx - r_out, cy),
-            (cx - r_in, cy - r_in),
-        ]
-        draw.polygon(pts, fill=fill)
+    r_ring1 = 203 * S
+    draw.ellipse([cx - r_ring1, cy - r_ring1, cx + r_ring1, cy + r_ring1], outline=accent2, width=5 * S)
 
-    hb = draw.textbbox((0, 0), header_text, font=f_header)
-    hy = 14 + (42 - (hb[3] - hb[1])) // 2 - hb[1]
-    draw_crew_star(34, 35, 8, 2, dot_col)
-    draw.text((54, hy), header_text, fill=header_col, font=f_header)
-    hdr_right = 54 + (hb[2] - hb[0])
-    draw_crew_star(hdr_right + 20, 35, 8, 2, dot_col)
-    draw.ellipse([W - 48, 25, W - 28, 45], fill=dot_col)
+    r_ring2 = 182 * S
+    draw.ellipse([cx - r_ring2, cy - r_ring2, cx + r_ring2, cy + r_ring2], outline=accent, width=int(2.5 * S))
 
-    avatar_src = clean_rgba if is_light else sticker_rgba
-    char_size = 160
-    char_resized = avatar_src.resize((char_size, char_size), Image.Resampling.LANCZOS)
-    img.alpha_composite(char_resized, (16, 74))
+    # 3. 6 perimeter 4-point stars along open left/right verification ring arcs
+    #    (2, 3, 4, 8, 9, 10 o'clock — zero clipping behind top/bottom pills)
+    for i in (0, 1, 5, 6, 7, 11):
+        ang = i * (2 * math.pi / 12)
+        sx = cx + math.cos(ang) * (192.5 * S)
+        sy = cy + math.sin(ang) * (192.5 * S)
+        star_col = accent2 if i in (0, 6) else accent
+        draw.polygon(_star4_points(sx, sy, 8.0 * S, 2.8 * S), fill=star_col)
 
-    rx = 186
-    draw.text((rx, 72), headline, fill=head_col, font=f_head)
+    # 4. Centerpiece circular portrait medallion
+    med_cx, med_cy = cx, 256 * S
+    r_med = 156 * S
+    draw.ellipse([med_cx - r_med, med_cy - r_med, med_cx + r_med, med_cy + r_med], fill=surface)
 
-    cy = 106
-    for line in checks:
-        draw.text((rx, cy), line[:1], fill=check_mark_col, font=f_check)
-        draw.text((rx + 14, cy), line[1:], fill=check_text_col, font=f_check)
-        cy += 25
+    # Clip canonical comic-ink die-cut sticker portrait to r=150 and alpha-composite
+    # over themed `surface` fill (preserving warm parchment in light & charcoal in dark).
+    r_clip = 150 * S
+    portrait_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    char_size = int(284 * S)
+    char_resized = sticker_rgba.resize((char_size, char_size), Image.Resampling.LANCZOS)
+    px = int(med_cx - char_size // 2)
+    py = int(med_cy - char_size // 2 + 4 * S)
+    portrait_layer.alpha_composite(char_resized, (px, py))
 
-    pill_box = [rx, 212, W - 22, 250]
-    draw.rounded_rectangle(pill_box, radius=10, fill=pill_bg, outline=pill_col, width=2)
-    pb = draw.textbbox((0, 0), pill_text, font=f_pill)
-    px_text = rx + max(10, ((pill_box[2] - pill_box[0]) - (pb[2] - pb[0])) // 2)
-    py_text = pill_box[1] + ((pill_box[3] - pill_box[1]) - (pb[3] - pb[1])) // 2 - pb[1]
-    draw.text((px_text, py_text), pill_text, fill=pill_col, font=f_pill)
+    clip_mask = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(clip_mask).ellipse(
+        [med_cx - r_clip, med_cy - r_clip, med_cx + r_clip, med_cy + r_clip],
+        fill=255,
+    )
+    r_ch, g_ch, b_ch, a_ch = portrait_layer.split()
+    clipped_alpha = Image.composite(a_ch, Image.new("L", (W, H), 0), clip_mask)
+    clipped_portrait = Image.merge("RGBA", (r_ch, g_ch, b_ch, clipped_alpha))
+    img.alpha_composite(clipped_portrait)
 
-    draw.line([(24, 270), (W - 24, 270)], fill=divider_col, width=1)
-    draw.text((24, 283), footer_left, fill=foot_left_col, font=f_foot_b)
-    fb = draw.textbbox((24, 283), footer_left, font=f_foot_b)
-    draw.text((fb[2] + 8, 283), footer_right, fill=foot_right_col, font=f_foot)
+    # Crisp 4.5px primary-accent outer rim + subtle 1.5px inner hairline
+    draw.ellipse(
+        [med_cx - r_med, med_cy - r_med, med_cx + r_med, med_cy + r_med],
+        outline=accent,
+        width=int(4.5 * S),
+    )
+    r_inner_rim = 149 * S
+    draw.ellipse(
+        [med_cx - r_inner_rim, med_cy - r_inner_rim, med_cx + r_inner_rim, med_cy + r_inner_rim],
+        outline=rim_outline,
+        width=int(1.5 * S),
+    )
 
-    return img
+    # 5. Top identity pill: x=103..409 (w=306, h=40, rx=20), y=54..94
+    top_w, top_h = 306 * S, 40 * S
+    top_x = cx - top_w // 2
+    top_y = 54 * S
+    draw.rounded_rectangle(
+        [top_x, top_y, top_x + top_w, top_y + top_h],
+        radius=20 * S,
+        fill=ground,
+        outline=accent,
+        width=3 * S,
+    )
+    f_top = load_mono_font(15 * S, bold=True)
+    tb = draw.textbbox((0, 0), top_label, font=f_top)
+    tw, th = tb[2] - tb[0], tb[3] - tb[1]
+    draw.text(
+        (cx - tw / 2 - tb[0], top_y + (top_h - th) / 2 - tb[1]),
+        top_label,
+        fill=ink,
+        font=f_top,
+    )
+
+    # 6. Bottom verification ribbon pill: x=100..412 (w=312, h=44, rx=22), y=406..450
+    bot_w, bot_h = 312 * S, 44 * S
+    bot_x = cx - bot_w // 2
+    bot_y = 406 * S
+    draw.rounded_rectangle(
+        [bot_x, bot_y, bot_x + bot_w, bot_y + bot_h],
+        radius=22 * S,
+        fill=ribbon_fill,
+        outline=ground,
+        width=int(3.5 * S),
+    )
+    f_bot = load_mono_font(16 * S, bold=True)
+    bb = draw.textbbox((0, 0), bot_label, font=f_bot)
+    bw, bh = bb[2] - bb[0], bb[3] - bb[1]
+    check_w = 14 * S
+    star_w = 14 * S
+    gap = 11 * S
+    total_w = check_w + gap + bw + gap + star_w
+    start_x = cx - total_w / 2
+    mid_y = bot_y + bot_h / 2
+
+    # Geometric vector checkmark (left)
+    ck_x = start_x
+    draw.line(
+        [
+            (ck_x, mid_y + 1 * S),
+            (ck_x + 4.5 * S, mid_y + 5.5 * S),
+            (ck_x + 13 * S, mid_y - 5.5 * S),
+        ],
+        fill=(255, 255, 255, 255),
+        width=int(2.8 * S),
+        joint="curve",
+    )
+    # Centered bold uppercase monospace label
+    text_x = start_x + check_w + gap
+    draw.text(
+        (text_x - bb[0], mid_y - bh / 2 - bb[1]),
+        bot_label,
+        fill=(255, 255, 255, 255),
+        font=f_bot,
+    )
+    # Geometric vector 4-point star (right)
+    star_cx = text_x + bw + gap + star_w / 2
+    draw.polygon(_star4_points(star_cx, mid_y, 7.2 * S, 2.5 * S), fill=(255, 255, 255, 255))
+
+    return img.resize((512, 512), Image.Resampling.LANCZOS)
 
 
 def build_squircle_icon(sticker_rgba: Image.Image, size: int = 1024) -> Image.Image:
@@ -523,18 +621,36 @@ def build_derived_portrait_assets():
     record_png(rae_logo_light, os.path.join(ASSETS, "logo-rae.png"))
     record_png(rae_logo_dark, os.path.join(ASSETS, "logo-rae-dark.png"))
 
-    # 2. Badges (936x56 @2x -> 468x28 display) & Seals (660x316 @2x)
+    # 2. Badges (936x56 @2x -> 468x28 display) & Canonical 512x512 Serrated Tax-Stamp Seals (PNG + SVG)
+    #    UserChamp is Light-Identity: seal{,-ray,-rae}.{png,svg} = LIGHT default,
+    #    seal{,-ray,-rae}-light.{png,svg} = LIGHT, seal{,-ray,-rae}-dark.{png,svg} = DARK.
     variant_layers = [
-        ("default", "", ray_clean, ray_st),
-        ("ray", "-ray", ray_clean, ray_st),
-        ("rae", "-rae", rae_clean, rae_st),
+        ("default", "", "Rescue Ray / Rae", ray_clean, ray_st),
+        ("ray", "-ray", "Rescue Ray", ray_clean, ray_st),
+        ("rae", "-rae", "Rescue Rae", rae_clean, rae_st),
     ]
-    for vid, vsuffix, clean_img, st_img in variant_layers:
+    for vid, vsuffix, vlabel, clean_img, st_img in variant_layers:
         for theme in ("light", "dark"):
             tsuffix = "-dark" if theme == "dark" else ""
             stem = f"{vsuffix}{tsuffix}"
             record_png(render_badge(clean_img, st_img, vid, theme), os.path.join(ASSETS, f"badge{stem}.png"))
-            record_png(render_seal(clean_img, st_img, vid, theme), os.path.join(ASSETS, f"seal{stem}.png"))
+
+            seal_img = render_seal(clean_img, st_img, vid, theme)
+            theme_title = "Warm Hospitality Light" if theme == "light" else "Night-Shift Dark"
+            seal_title = f"UserChamp {vlabel} Verification Seal — 3-Gate Verified ({theme_title})"
+            seal_aria = (
+                f"UserChamp {vlabel} 512x512 serrated tax-stamp verification seal ({theme_title}): "
+                f"Empathetic-Not-Robotic, Repro-Verified, Closed-Loop"
+            )
+            seal_svg = wrap_seal_svg_with_png(seal_img, seal_title, seal_aria)
+
+            record_png(seal_img, os.path.join(ASSETS, f"seal{stem}.png"))
+            record_bytes(seal_svg.encode("utf-8"), os.path.join(ASSETS, f"seal{stem}.svg"))
+            if theme == "light":
+                # Explicit -light twin alongside Light-identity default
+                light_stem = f"{vsuffix}-light"
+                record_png(seal_img, os.path.join(ASSETS, f"seal{light_stem}.png"))
+                record_bytes(seal_svg.encode("utf-8"), os.path.join(ASSETS, f"seal{light_stem}.svg"))
 
     # 3. App Icons & Multi-Resolution Favicons (from Dec 7 Rescue Ray & Rescue Rae stickers)
     ray_icon_1024 = build_squircle_icon(ray_st, 1024)
