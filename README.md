@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.9%20%C2%B7%20AGPL--3.0-d97706?style=flat-square&labelColor=1c1917" alt="v0.1.9 · AGPL-3.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.2.0%20%C2%B7%20AGPL--3.0-d97706?style=flat-square&labelColor=1c1917" alt="v0.2.0 · AGPL-3.0"></a>
   <img src="https://img.shields.io/badge/harnesses-9%20Harnesses%20%C2%B7%20Zero%20Deps-0d9488?style=flat-square&labelColor=1c1917" alt="9 Harnesses · Zero Deps">
   <img src="https://img.shields.io/badge/tests-66%20Tests%20%C2%B7%2010%20Suites-0f766e?style=flat-square&labelColor=1c1917" alt="66 Tests · 10 Suites">
   <img src="https://img.shields.io/badge/mode-Standalone%20Standby%20%C2%B7%201%C3%97%20Antigravity-b45309?style=flat-square&labelColor=1c1917" alt="Standalone Standby · 1× Antigravity">
