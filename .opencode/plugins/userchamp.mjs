@@ -136,7 +136,7 @@ export function assembleContextPayload(workspaceRoot = process.cwd(), promptText
 }
 
 function parseSkillDescription(raw, fallback) {
-  const fm = raw.match(/^---\s*\n([\s\S]*?)\n---/);
+  const fm = raw.match(/^---\s*\n([\s\S]{0,16384}?)\n---/);
   if (!fm) return fallback;
   const desc = fm[1].match(/^description:\s*["']?(.+?)["']?\s*$/m);
   return desc && desc[1] ? desc[1].trim() : fallback;
@@ -157,7 +157,7 @@ export function loadBundledSkills() {
           name: ent.name,
           description: parseSkillDescription(raw, `UserChamp skill (${ent.name})`),
           path: skillPath,
-          content: raw.replace(/^---[\s\S]*?---\s*/, '').trim(),
+          content: raw.replace(/^---[\s\S]{0,16384}?---\s*/, '').trim(),
         };
       })
       .filter(Boolean);

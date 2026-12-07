@@ -413,7 +413,7 @@ function rules(level = DEFAULT_LEVEL, persona = DEFAULT_PERSONA) {
   const normalizedLevel = normalizeLevel(level) || DEFAULT_LEVEL;
   let body = '';
   try {
-    body = fs.readFileSync(SKILL_PATH, 'utf8').replace(/^---[\s\S]*?---\s*/, '');
+    body = fs.readFileSync(SKILL_PATH, 'utf8').replace(/^---[\s\S]{0,16384}?---\s*/, '');
   } catch {
     try {
       body = fs.readFileSync(AGENTS_PATH, 'utf8');

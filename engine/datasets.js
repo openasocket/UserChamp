@@ -1247,23 +1247,37 @@ function enforceJsonByteCap(payload, maxBytes = MAX_QUERY_OUTPUT_BYTES) {
     }
   }
 
-  // Trim matches array from the tail until within byte budget.
-  if (Array.isArray(out.matches)) {
-    while (out.matches.length > 0 && measure() > cap) {
-      out.matches.pop();
+  // Trim matches array via O(log N) binary search until within byte budget.
+  if (Array.isArray(out.matches) && out.matches.length > 0 && measure() > cap) {
+    const origMatches = out.matches;
+    out.truncated = true;
+    let lo = 0;
+    let hi = origMatches.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      out.matches = origMatches.slice(0, mid);
       out.returnedCount = out.matches.length;
-      out.truncated = true;
+      if (measure() <= cap) lo = mid;
+      else hi = mid - 1;
     }
+    out.matches = origMatches.slice(0, lo);
+    out.returnedCount = out.matches.length;
   }
 
-  // Also trim generic list keys if used by non-query CLI responses.
+  // Also trim generic list keys via O(log N) binary search if used by non-query CLI responses.
   for (const listKey of ['datasets', 'results', 'synced', 'errors']) {
-    if (Array.isArray(out[listKey])) {
-      out[listKey] = out[listKey].slice();
-      while (out[listKey].length > 0 && measure() > cap) {
-        out[listKey].pop();
-        out.truncated = true;
+    if (Array.isArray(out[listKey]) && out[listKey].length > 0 && measure() > cap) {
+      const origList = out[listKey].slice();
+      out.truncated = true;
+      let lo = 0;
+      let hi = origList.length;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        out[listKey] = origList.slice(0, mid);
+        if (measure() <= cap) lo = mid;
+        else hi = mid - 1;
       }
+      out[listKey] = origList.slice(0, lo);
     }
   }
 

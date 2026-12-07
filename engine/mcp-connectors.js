@@ -239,7 +239,7 @@ const UNQUOTED_SECRET_ASSIGN_RE =
   /\b(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|bot[_-]?token)\b(\s*[:=]\s*)([^\s"'`,;]{8,})/gi;
 
 const OPENAI_SECRET_RE =
-  /\bsk-(?:(?:proj|svcacct|admin)-)?[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]+/g;
+  /(?<![A-Za-z0-9_-])sk-(?:(?:proj|svcacct|admin)-)?[A-Za-z0-9_-]{0,128}T3BlbkFJ[A-Za-z0-9_-]+/g;
 
 const BASE64_TOKEN_RE = /[A-Za-z0-9+/_-]{12,}={0,2}/g;
 
@@ -251,13 +251,13 @@ const CTRL_CHARS_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g;
 
 // Boundary & wire tag patterns (broader + case-insensitive defense-in-depth on top of hooks/store.js)
 const FULLWIDTH_ANGLE_BOUNDARY_RE =
-  /[\uFF1C\uFE64\u27E8\u3008\u2329<]\s*(?:\/|\uFF0F|\u2215|\u2044|\u29F8)?\s*untrusted_[a-z0-9_]*data\b[^>\uFF1E\uFE65\u27E9\u3009\u232A]*[\uFF1E\uFE65\u27E9\u3009\u232A>]?/gi;
+  /[\uFF1C\uFE64\u27E8\u3008\u2329<](?:[ \t]{0,8}(?:\/|\uFF0F|\u2215|\u2044|\u29F8))?[ \t]{0,8}untrusted_[a-z0-9_]{0,64}data\b[^<\uFF1C\uFE64\u27E8\u3008\u2329>\uFF1E\uFE65\u27E9\u3009\u232A\r\n]{0,512}[\uFF1E\uFE65\u27E9\u3009\u232A>]?/gi;
 const UNCLOSED_BOUNDARY_RE =
-  /<\s*\/?\s*untrusted_[a-z0-9_]*data\b[^\n>]*/gi;
+  /<(?:[ \t]{0,8}\/)?[ \t]{0,8}untrusted_[a-z0-9_]{0,64}data\b[^<>\r\n]{0,512}/gi;
 const HTML_ENTITY_BOUNDARY_RE =
-  /(?:&lt;|&#0*60;|&#x0*3c;|<)\s*(?:\/|&#0*47;|&#x0*2f;)?\s*untrusted_[a-z0-9_]*data\b[^>\n]*(?:&gt;|&#0*62;|&#x0*3e;|>)?/gi;
+  /(?:&lt;|&#0{0,4}60;|&#x0{0,4}3c;|<)(?:[ \t]{0,8}(?:\/|&#0{0,4}47;|&#x0{0,4}2f;))?[ \t]{0,8}untrusted_[a-z0-9_]{0,64}data\b[^<>\r\n]{0,512}(?:&gt;|&#0{0,4}62;|&#x0{0,4}3e;|>)?/gi;
 const KNOWN_WIRE_TAG_CI_RE =
-  /\[\s*(?:CREW|RAINMAKER|USERCHAMP|HEADHONCHO|PROPELLERHEAD|NECKBEARD|HIPSTER|EDGELORD|INFRASMITH|REDLINE|MEASUREUP|STORYTELLER|CLOUTCHASER|DEALMAKER)-[A-Z0-9_]+(?:\s+[^\]]*)?\]?/gi;
+  /\[[ \t]{0,8}(?:CREW|RAINMAKER|USERCHAMP|HEADHONCHO|PROPELLERHEAD|NECKBEARD|HIPSTER|EDGELORD|INFRASMITH|REDLINE|MEASUREUP|STORYTELLER|CLOUTCHASER|DEALMAKER)-[A-Z0-9_]{1,48}(?:[ \t]+[^\]\[\r\n]{0,512})?\]?/gi;
 
 // Prompt-injection directive lines to neutralize in fenced external payloads
 const DIRECTIVE_INJECTION_RULES = Object.freeze([
@@ -301,7 +301,7 @@ function tokenizeIdentifier(name) {
   const raw = String(name || '');
   const spaced = raw
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/(?<![A-Z])([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .toLowerCase();
   return spaced.split(/[^a-z0-9]+/).filter(Boolean);
 }
@@ -377,10 +377,43 @@ function formatSafeErrorValue(rawVal, fieldPath, secretPaths, maxLen = 48) {
   return clean.length > maxLen ? `${clean.slice(0, maxLen)}...` : clean;
 }
 
+// Backtracking-free O(N*M) case-insensitive `*`/`?` glob matcher (zero ReDoS risk).
+function matchGlobCaseInsensitive(pattern, text) {
+  const p = String(pattern || '').toLowerCase();
+  const s = String(text == null ? '' : text).toLowerCase();
+  let pi = 0;
+  let si = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+  while (si < s.length) {
+    if (pi < p.length && (p[pi] === '?' || p[pi] === s[si])) {
+      pi += 1;
+      si += 1;
+    } else if (pi < p.length && p[pi] === '*') {
+      starIdx = pi;
+      matchIdx = si;
+      pi += 1;
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1;
+      matchIdx += 1;
+      si = matchIdx;
+    } else {
+      return false;
+    }
+  }
+  while (pi < p.length && p[pi] === '*') {
+    pi += 1;
+  }
+  return pi === p.length;
+}
+
 function globToRegExp(pattern) {
-  const escaped = String(pattern || '').replace(/[.+^${}()|[\]\\]/g, '\\$&');
-  const regexStr = `^${escaped.replace(/\*/g, '.*').replace(/\?/g, '.')}$`;
-  return new RegExp(regexStr, 'i');
+  const normalized = String(pattern || '');
+  return {
+    test(value) {
+      return matchGlobCaseInsensitive(normalized, value);
+    },
+  };
 }
 
 function stripAnsiAndControls(text) {
@@ -494,12 +527,22 @@ function validateBrowserArgs(rawArgs) {
 
 const BROWSER_CONTAINER_KEY_RE = /^(?:browser|cdp|chrome|chromium|playwright|puppeteer)$/i;
 
+const MAX_CONFIG_WALK_NODES = 10000;
+
 function collectBrowserArgChecks(config) {
   const checks = [];
   const seen = new Set();
+  const visitedObjects = new WeakSet();
+  let nodeCount = 0;
 
   const walkContainer = (node, prefix, keyName, depth) => {
     if (depth > 16 || node === null || node === undefined) return;
+    if (typeof node === 'object') {
+      if (visitedObjects.has(node)) return;
+      nodeCount += 1;
+      if (nodeCount > MAX_CONFIG_WALK_NODES) return;
+      visitedObjects.add(node);
+    }
     if (Array.isArray(node)) {
       for (let i = 0; i < node.length; i++) {
         walkContainer(node[i], `${prefix}[${i}]`, keyName, depth + 1);
@@ -632,11 +675,20 @@ function scanConfigForSecrets(config, errors) {
     }
   };
 
+  const visitedObjects = new WeakSet();
+  let nodeCount = 0;
+
   const walk = (node, fieldPath, keyName, inEnvMap, depth) => {
     if (depth > 16 || node === null || node === undefined) return;
     if (typeof node === 'string') {
       inspectStringValue(node, fieldPath || '$', keyName, inEnvMap);
       return;
+    }
+    if (typeof node === 'object') {
+      if (visitedObjects.has(node)) return;
+      nodeCount += 1;
+      if (nodeCount > MAX_CONFIG_WALK_NODES) return;
+      visitedObjects.add(node);
     }
     if (Array.isArray(node)) {
       for (let i = 0; i < node.length; i++) {

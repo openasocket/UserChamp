@@ -96,12 +96,12 @@ const SECRETS = [
   ['Stripe live key', /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}/],
   ['Google API key', /\bAIza[0-9A-Za-z_-]{35}\b/],
   ['Anthropic API key', /\bsk-ant-(?:api\d{2}-)?[A-Za-z0-9_-]{16,}/],
-  ['OpenAI API key', /\bsk-(?:(?:proj|svcacct|admin)-)?[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]+/],
+  ['OpenAI API key', /(?<![A-Za-z0-9_-])sk-(?:(?:proj|svcacct|admin)-)?[A-Za-z0-9_-]{0,128}T3BlbkFJ[A-Za-z0-9_-]+/],
   ['npm token', /\bnpm_[A-Za-z0-9]{20,}\b/],
 ];
 
 const GENERIC_SECRET = /\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*["'`]([^"'`\s]{12,})["'`]/i;
-const PLACEHOLDER = /(example|changeme|change_me|dummy|placeholder|your[_-]|xxxx|\*\*\*\*|<[^>]+>|\$\{|process\.env|os\.environ|getenv|test|fake|redacted)/i;
+const PLACEHOLDER = /(example|changeme|change_me|dummy|placeholder|your[_-]|xxxx|\*\*\*\*|<[^<>\r\n]{1,120}>|\$\{|process\.env|os\.environ|getenv|test|fake|redacted)/i;
 
 const UNSAFE_CODE = [
   [
@@ -112,22 +112,75 @@ const UNSAFE_CODE = [
 
 const UNSAFE_SHELL = [
   [
-    'piping a download straight into a shell',
-    /\b(?:curl|wget)\b[^|;&\n]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b/,
-  ],
-  [
     'TLS verification turned off',
-    /\bcurl\b[^\n;&|]*\s(?:-k|--insecure)\b|NODE_TLS_REJECT_UNAUTHORIZED=0|GIT_SSL_NO_VERIFY=(?:1|true)|\bgit\s+config\b[^\n]*http\.sslVerify\s+false/,
+    /NODE_TLS_REJECT_UNAUTHORIZED=0|GIT_SSL_NO_VERIFY=(?:1|true)/,
   ],
   [
     'world-writable permissions',
     /\bchmod\s+(?:-R\s+)?(?:0?777|a\+rwx|o\+w)\b/,
   ],
-  [
-    'skipping git hooks',
-    /\bgit\s+(?:commit|push)\b[^\n;&|]*\s--no-verify\b/,
-  ],
 ];
+
+function findUnsafeShell(text) {
+  const s = String(text || '');
+  const lines = s.split('\n');
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx];
+    const lineNum = lineIdx + 1;
+    // Fast-path scalar checks
+    for (const [kind, re] of UNSAFE_SHELL) {
+      if (re.test(line)) return { kind, line: lineNum };
+    }
+    // Split line into command pipelines on `;`, `&&`, `||` without regex backtracking
+    const pipelines = [];
+    let cur = '';
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === ';') {
+        if (cur) pipelines.push(cur);
+        cur = '';
+      } else if ((ch === '&' && line[i + 1] === '&') || (ch === '|' && line[i + 1] === '|')) {
+        if (cur) pipelines.push(cur);
+        cur = '';
+        i += 1;
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur) pipelines.push(cur);
+
+    for (const pipeline of pipelines) {
+      const stages = [];
+      let st = '';
+      for (let i = 0; i < pipeline.length; i++) {
+        if (pipeline[i] === '|' && pipeline[i - 1] !== '>') {
+          stages.push(st);
+          st = '';
+        } else {
+          st += pipeline[i];
+        }
+      }
+      stages.push(st);
+
+      for (let i = 0; i < stages.length; i++) {
+        const stage = stages[i];
+        if (i + 1 < stages.length && /\b(?:curl|wget)\b/.test(stage) && /^\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b/.test(stages[i + 1])) {
+          return { kind: 'piping a download straight into a shell', line: lineNum };
+        }
+        if (/\bcurl\b/.test(stage) && /(?:^|\s)(?:-k|--insecure)\b/.test(stage)) {
+          return { kind: 'TLS verification turned off', line: lineNum };
+        }
+        if (/\bgit\s+config\b/.test(stage) && /\bhttp\.sslVerify\s+false\b/.test(stage)) {
+          return { kind: 'TLS verification turned off', line: lineNum };
+        }
+        if (/\bgit\s+(?:commit|push)\b/.test(stage) && /(?:^|\s)--no-verify\b/.test(stage)) {
+          return { kind: 'skipping git hooks', line: lineNum };
+        }
+      }
+    }
+  }
+  return null;
+}
 
 const UNTRUSTED_MARKER_RE = /<\/?untrusted_(?:external_human|event|cross_effort)_data\b/i;
 const UNTRUSTED_PROVENANCE_RE =
@@ -179,7 +232,8 @@ function extractToolFilePaths(tool, input) {
 function normalizePosix(p, basePosix = '') {
   const cleaned = stripInvisibleChars(String(p || ''))
     .trim()
-    .replace(/^['"`]+|['"`]+$/g, '');
+    .replace(/^['"`]+/, '')
+    .replace(/(?<!['"`])['"`]+$/, '');
   if (!cleaned) return '';
   const decoded = normalizeUnicodeForScan(decodeUrlPercent(decodePathUnicodeEscapes(cleaned)))
     .replace(/\\/g, '/');
@@ -231,7 +285,7 @@ function expandNormalizedCandidates(rawPath, cwd = process.cwd()) {
 function canonicalSegment(seg) {
   return String(seg || '')
     .split(':')[0]
-    .replace(/[. ]+$/, '')
+    .replace(/(?<![. ])[. ]+$/, '')
     .toLowerCase();
 }
 
@@ -318,12 +372,46 @@ function splitShellSegments(command) {
 
 function tokenizeShellSegment(segment) {
   const tokens = [];
-  const re = /"((?:\\.|[^"\\])*)"|'([^']*)'|(\S+)/g;
-  let m;
-  while ((m = re.exec(segment)) !== null) {
-    if (m[1] !== undefined) tokens.push(m[1]);
-    else if (m[2] !== undefined) tokens.push(m[2]);
-    else if (m[3] !== undefined) tokens.push(m[3]);
+  const s = String(segment || '');
+  const n = s.length;
+  let i = 0;
+  while (i < n) {
+    while (i < n && /\s/.test(s[i])) i += 1;
+    if (i >= n) break;
+    if (s[i] === '"') {
+      const start = i + 1;
+      i += 1;
+      while (i < n && s[i] !== '"') {
+        if (s[i] === '\\' && i + 1 < n) i += 2;
+        else i += 1;
+      }
+      if (i < n && s[i] === '"') {
+        tokens.push(s.slice(start, i));
+        i += 1;
+      } else {
+        // Unclosed double quote: fall back to whitespace-delimited token from opening quote
+        let end = start;
+        while (end < n && !/\s/.test(s[end])) end += 1;
+        tokens.push(s.slice(start - 1, end));
+        i = end;
+      }
+    } else if (s[i] === "'") {
+      const start = i + 1;
+      const closeIdx = s.indexOf("'", start);
+      if (closeIdx !== -1) {
+        tokens.push(s.slice(start, closeIdx));
+        i = closeIdx + 1;
+      } else {
+        let end = start;
+        while (end < n && !/\s/.test(s[end])) end += 1;
+        tokens.push(s.slice(start - 1, end));
+        i = end;
+      }
+    } else {
+      const start = i;
+      while (i < n && !/\s/.test(s[i])) i += 1;
+      tokens.push(s.slice(start, i));
+    }
   }
   return tokens;
 }
@@ -341,13 +429,52 @@ function extractRedirectTargets(segment) {
   return targets;
 }
 
+function hasInlineScriptWriteCall(segment) {
+  const s = String(segment || '');
+  if (
+    /\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?|unlink(?:Sync)?|rm(?:Sync)?|rmdir(?:Sync)?|rename(?:Sync)?|truncate(?:Sync)?|copyFile(?:Sync)?|symlink(?:Sync)?|createWriteStream|shutil\.rmtree|os\.remove|os\.unlink|os\.rename|os\.symlink)\b/i.test(
+      s
+    )
+  ) {
+    return true;
+  }
+  // Linear O(N) check for Python `Path(...).write_text|write_bytes|unlink`
+  const lower = s.toLowerCase();
+  let idx = 0;
+  while ((idx = lower.indexOf('path(', idx)) !== -1) {
+    if (idx === 0 || !/[a-z0-9_]/.test(lower[idx - 1])) {
+      const close = lower.indexOf(')', idx + 5);
+      if (close !== -1 && close > idx + 5) {
+        const after = lower.slice(close + 1, close + 16);
+        if (after.startsWith('.write_text') || after.startsWith('.write_bytes') || after.startsWith('.unlink')) {
+          return true;
+        }
+      }
+    }
+    idx += 5;
+  }
+  // Linear O(N) check for Python `open(..., 'w'|'a'|'x'|'+')`
+  idx = 0;
+  while ((idx = lower.indexOf('open', idx)) !== -1) {
+    const beforeOk = idx === 0 || !/[a-z0-9_]/.test(lower[idx - 1]);
+    if (beforeOk) {
+      let j = idx + 4;
+      while (j < lower.length && (lower[j] === ' ' || lower[j] === '\t')) j += 1;
+      if (lower[j] === '(') {
+        const close = lower.indexOf(')', j + 1);
+        const end = close === -1 ? Math.min(lower.length, j + 256) : Math.min(close, j + 256);
+        const args = lower.slice(j + 1, end);
+        if (/['"][wax+]+['"]/.test(args)) return true;
+      }
+    }
+    idx += 4;
+  }
+  return false;
+}
+
 function extractInlineScriptWriteTargets(segment, tokens = []) {
   const targets = [];
-  const hasScriptWrite =
-    /\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?|unlink(?:Sync)?|rm(?:Sync)?|rmdir(?:Sync)?|rename(?:Sync)?|truncate(?:Sync)?|copyFile(?:Sync)?|symlink(?:Sync)?|createWriteStream|shutil\.rmtree|os\.remove|os\.unlink|os\.rename|os\.symlink|Path\([^)]+\)\.(?:write_text|write_bytes|unlink)|open\s*\([^)]*['"][wax+]+['"])/i.test(
-      segment
-    );
-  if (!hasScriptWrite) return targets;
+  if (!hasInlineScriptWriteCall(segment)) return targets;
 
   const sources = [segment, ...tokens];
   const quoteRegexes = [/'([^'\r\n]{2,240})'/g, /"([^"\r\n]{2,240})"/g];
@@ -1043,7 +1170,7 @@ function check(tool, input, level, env = process.env, options = {}) {
 
   // 8. UNSAFE_SHELL active at default `full` & `paranoid` levels (EL-04); UNSAFE_CODE active in `paranoid`
   if (isShellTool(tool)) {
-    const unsafeShell = findUnsafe(text, UNSAFE_SHELL);
+    const unsafeShell = findUnsafeShell(text);
     if (unsafeShell) {
       return `userchamp${level === 'paranoid' ? ' (paranoid)' : ''} blocked this ${tool}: ${unsafeShell.kind} (${where}, line ${unsafeShell.line}).`;
     }

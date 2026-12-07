@@ -18,7 +18,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { crewConfigDir, writeAtomic } = require('./lib');
+const { crewConfigDir, readRegularFileBounded, writeAtomic } = require('./lib');
 const {
   SENSITIVE_TEXT,
   SAFE_SLUG_RE,
@@ -98,7 +98,7 @@ function normalizeBucketName(bucket) {
 
 function scrubMemoryText(text, { preserveNewlines = false, maxLen = 2000 } = {}) {
   let out = String(text == null ? '' : text);
-  out = out.replace(/<\/?untrusted_(?:external_human|event|cross_effort)_data\b[^>]*>/gi, '');
+  out = out.replace(/<\/?untrusted_(?:external_human|event|cross_effort)_data\b[^<>\r\n]{0,256}>/gi, '');
   out = stripSpoofedWireTags(out);
   SENSITIVE_TEXT.lastIndex = 0;
   out = out.replace(SENSITIVE_TEXT, '[redacted]');
@@ -121,7 +121,8 @@ function sanitizeTags(tags) {
     const clean = scrubMemoryText(String(tag || ''), { maxLen: 48 })
       .toLowerCase()
       .replace(/[^a-z0-9._:-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
+      .replace(/^-+/, '')
+      .replace(/(?<!-)-+$/, '')
       .slice(0, 48);
     if (clean && !seen.has(clean)) {
       seen.add(clean);
@@ -416,7 +417,7 @@ function readJsonlRaw(filePath) {
   if (!fs.existsSync(filePath)) return [];
   const records = [];
   try {
-    const raw = fs.readFileSync(filePath, 'utf8');
+    const raw = readRegularFileBounded(filePath);
     for (const line of raw.split('\n')) {
       const t = line.trim();
       if (!t.startsWith('{')) continue;
@@ -635,7 +636,7 @@ function writeInsight(insightInput, provenance = { source: 'verified_code', trus
 
 function parseFrontmatterMd(rawText, slug, filePath) {
   const normalized = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const match = normalized.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+  const match = normalized.match(/^---\n([\s\S]{0,16384}?)\n---\n?([\s\S]*)$/);
   const meta = {};
   let body = normalized.trim();
   if (match) {
@@ -705,7 +706,7 @@ function readLearnedSkills(opts = {}) {
     if (!SAFE_SLUG_RE.test(slug)) continue;
     const fp = path.join(paths.learnedSkillsDir, name);
     try {
-      const parsed = parseFrontmatterMd(fs.readFileSync(fp, 'utf8'), slug, fp);
+      const parsed = parseFrontmatterMd(readRegularFileBounded(fp), slug, fp);
       if (canReadCompartment({ classification: paths.classification, enclaveId: paths.enclaveId }, parsed)) {
         out.push(parsed);
       }
@@ -869,7 +870,7 @@ function readTeamMemory(opts = {}) {
   };
   if (fs.existsSync(paths.canonTruthFile)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(paths.canonTruthFile, 'utf8'));
+      const parsed = JSON.parse(readRegularFileBounded(paths.canonTruthFile));
       if (
         parsed &&
         typeof parsed === 'object' &&

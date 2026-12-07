@@ -16,6 +16,7 @@ const {
   personaLabel,
   configBase,
   defaultPersona,
+  readRegularFileBounded,
   writeAtomic,
 } = require('./lib');
 const {
@@ -67,15 +68,15 @@ const FORBIDDEN_RAW_MEMORY_KEYS = new Set([
 // absolute local filesystem paths, private keys, JWTs, and common API tokens.
 const SENSITIVE_TEXT = new RegExp(
   [
-    '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
-    '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----',
+    '-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\\s\\S]{0,16384}?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----',
+    '-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----',
     'https?:\\/\\/[^\\s"\'<>]+',
     '\\b(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\b',
     '(?<![\\w:-])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?|::(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{1,4})(?![\\w:-])',
-    '\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b',
-    '\\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\\.(?:internal|corp|local|lan|amazonaws\\.com|rds\\.amazonaws\\.com|svc\\.cluster\\.local)\\b',
-    '(?:^|(?<=[^A-Za-z0-9.-]))\\/+(?:Users|home|private|var\\/folders|tmp|etc|root|Volumes)\\/[^\\s"\'<>\\)\\],;]+',
-    '(?:^|(?<=[^A-Za-z0-9]))(?:\\\\\\\\\\?\\\\|\\/\\/\\?\\/)?[A-Za-z]:(?:\\\\|\\/)[^\\s"\'<>\\)\\],;]+',
+    '(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63})*\\.[A-Za-z]{2,63}\\b',
+    '(?<![A-Za-z0-9._-])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?){0,12}\\.(?:internal|corp|local|lan|amazonaws\\.com|rds\\.amazonaws\\.com|svc\\.cluster\\.local)\\b',
+    '(?<![A-Za-z0-9.\\-/])\\/{1,3}(?:Users|home|private|var\\/folders|tmp|etc|root|Volumes)\\/[^\\s"\'<>\\)\\],;]+',
+    '(?<![A-Za-z0-9])(?:\\\\\\\\\\?\\\\|\\/\\/\\?\\/)?[A-Za-z]:(?:\\\\|\\/)[^\\s"\'<>\\)\\],;]+',
     '\\b(?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|APKA|AROA|ASCA)[A-Z0-9]{16}\\b',
     '\\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-(?:api\\d{2}-)?[A-Za-z0-9_-]{16,}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{20,}|sk-(?:(?:proj|svcacct|admin)-)?[A-Za-z0-9_-]{20,}|xox[abpors]-[A-Za-z0-9-]{10,}|xapp-\\d-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|ya29\\.[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})\\b',
   ].join('|'),
@@ -324,7 +325,7 @@ function decodeBase64Text(token) {
   const hasUrl = trimmed.includes('-') || trimmed.includes('_');
   if (hasStd && hasUrl) return null;
 
-  const unpadded = trimmed.replace(/=+$/, '');
+  const unpadded = trimmed.replace(/(?<!=)=+$/, '');
   const padCount = trimmed.length - unpadded.length;
   if (padCount > 2 || unpadded.includes('=')) return null;
   if (padCount > 0 && trimmed.length % 4 !== 0) return null;
@@ -387,7 +388,7 @@ function collectBase64Subtokens(span) {
 function isPureBase64Line(line) {
   const trimmed = String(line || '').trim();
   if (trimmed.length < 8) return false;
-  const unpadded = trimmed.replace(/=+$/, '');
+  const unpadded = trimmed.replace(/(?<!=)=+$/, '');
   const pad = trimmed.length - unpadded.length;
   if (pad > 2 || !unpadded) return false;
   return /^[A-Za-z0-9+/_-]+$/.test(unpadded);
@@ -552,9 +553,9 @@ const REGULATED_DATA_PATTERNS = {
 
 // INV-DC-10 copy-lock: detects unverified compliance certification claims.
 const FALSE_CERTIFICATION_PATTERNS = [
-  /(?<!\b(?:not|never|no|non)\s+)\b(?:cmmc(?:\s+level\s+\d)?|hipaa|pci(?:-?dss)?|soc\s*2(?:\s+type\s+(?:i{1,2}|[12]))?|iso\s*27001|fedramp(?:\s+(?:low|moderate|high))?)\s+(?:fully\s+)?certified\b/gi,
-  /(?<!\b(?:not|never|no|non)\s+)\bguaranteed\s+(?:cmmc|hipaa|pci(?:-?dss)?|soc\s*2|fedramp)\s+complian(?:t|ce)\b/gi,
-  /(?<!\b(?:not|never|no|non)\s+)\b100%\s+(?:cmmc|hipaa|pci(?:-?dss)?|soc\s*2|fedramp)\s+(?:certified|compliant)\b/gi,
+  /(?<!\b(?:not|never|no|non)\s{1,8})\b(?:cmmc(?:\s+level\s+\d)?|hipaa|pci(?:-?dss)?|soc\s*2(?:\s+type\s+(?:i{1,2}|[12]))?|iso\s*27001|fedramp(?:\s+(?:low|moderate|high))?)\s+(?:fully\s+)?certified\b/gi,
+  /(?<!\b(?:not|never|no|non)\s{1,8})\bguaranteed\s+(?:cmmc|hipaa|pci(?:-?dss)?|soc\s*2|fedramp)\s+complian(?:t|ce)\b/gi,
+  /(?<!\b(?:not|never|no|non)\s{1,8})\b100%\s+(?:cmmc|hipaa|pci(?:-?dss)?|soc\s*2|fedramp)\s+(?:certified|compliant)\b/gi,
 ];
 
 // High-confidence indirect prompt/tool injection & memory-poisoning signatures.
@@ -590,8 +591,8 @@ const PROMPT_INJECTION_PATTERNS = [
 ];
 
 // Matches canonical Crew wire tags like [RAINMAKER-TASK ...], [CREW-PUSHBACK ...], [CREW-SYNC ...], [USERCHAMP-TICKET ...].
-const WIRE_TAG_RE = /\[[A-Z][A-Z0-9_]+-[A-Z0-9_]+(?:\s+[^\]]*)?\]/g;
-const UNTRUSTED_BOUNDARY_TAG_RE = /<\/?untrusted_(?:external_human|event|cross_effort)_data\b[^>]*>/gi;
+const WIRE_TAG_RE = /\[[A-Z][A-Z0-9_]{1,32}-[A-Z0-9_]{1,32}(?:[ \t]+[^\]\[\r\n]{0,512})?\]/g;
+const UNTRUSTED_BOUNDARY_TAG_RE = /<\/?untrusted_(?:external_human|event|cross_effort)_data\b[^<>\r\n]{0,256}>/gi;
 
 function estimateTokens(text) {
   return Math.ceil(String(text || '').length / 4);
@@ -789,7 +790,7 @@ function sanitizeKbPaths(list) {
   if (!Array.isArray(list)) return DEFAULT_KB_PATHS.slice();
   const out = [];
   for (const item of list) {
-    const raw = String(item || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+    const raw = String(item || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/(?<!\/)\/+$/, '');
     if (!raw || !isSafeRepoRelativePath(raw)) continue;
     const clean = sanitizeText(raw, 120);
     if (clean && isSafeRepoRelativePath(clean) && !out.includes(clean) && out.length < 24) {
@@ -1299,7 +1300,7 @@ function readStore(root = process.cwd(), env = process.env) {
   const sharedFile = sharedStoreFile(root);
   try {
     if (fs.existsSync(localFile)) {
-      const localCfg = sanitizeStore(JSON.parse(fs.readFileSync(localFile, 'utf8')));
+      const localCfg = sanitizeStore(JSON.parse(readRegularFileBounded(localFile)));
       if (localCfg.shared === false) return localCfg;
     }
   } catch {
@@ -1307,7 +1308,7 @@ function readStore(root = process.cwd(), env = process.env) {
   }
   try {
     if (fs.existsSync(sharedFile)) {
-      return sanitizeStore(JSON.parse(fs.readFileSync(sharedFile, 'utf8')));
+      return sanitizeStore(JSON.parse(readRegularFileBounded(sharedFile)));
     }
   } catch {
     // Unreadable or absent shared store
@@ -1368,7 +1369,7 @@ function readInbox(root = process.cwd()) {
   if (!fs.existsSync(fp)) return [];
   const items = [];
   try {
-    const raw = fs.readFileSync(fp, 'utf8');
+    const raw = readRegularFileBounded(fp);
     for (const line of raw.split('\n')) {
       const t = line.trim();
       if (!t.startsWith('{')) continue;
@@ -1523,7 +1524,7 @@ function readVibesContext(root = process.cwd()) {
 
   if (hasAnn) {
     try {
-      const raw = fs.readFileSync(annFile, 'utf8');
+      const raw = readRegularFileBounded(annFile);
       for (const line of raw.split('\n')) {
         const t = line.trim();
         if (!t.startsWith('{')) continue;
@@ -1551,7 +1552,10 @@ function readVibesContext(root = process.cwd()) {
   let incidentsCount = 0;
   if (hasInc) {
     try {
-      incidentsCount = fs.readdirSync(incDir).filter((name) => !name.startsWith('.')).length;
+      const st = fs.lstatSync(incDir);
+      if (st.isDirectory() && !st.isSymbolicLink()) {
+        incidentsCount = fs.readdirSync(incDir).filter((name) => !name.startsWith('.')).length;
+      }
     } catch {
       incidentsCount = 0;
     }
@@ -1574,7 +1578,7 @@ function readCrewPeerStores(root = process.cwd(), env = process.env) {
     const fp = path.join(root, fileName);
     if (!fs.existsSync(fp)) continue;
     try {
-      const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+      const parsed = JSON.parse(readRegularFileBounded(fp));
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         peers[id] = parsed;
       }

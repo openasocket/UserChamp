@@ -162,13 +162,13 @@ const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const DESCRIPTOR_SENSITIVE_RE = new RegExp(
   [
-    '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----',
+    '-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----',
     '\\b(?:https?|file|ftp):\\/\\/',
-    '\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b',
-    '(?:^|(?<=[^A-Za-z0-9.-]))\\/+(?:Users|home|private|var\\/folders|tmp|etc|root|Volumes)\\/[^\\s"\'<>\\)\\],;]+',
-    '(?:^|(?<=[^A-Za-z0-9]))[A-Za-z]:(?:\\\\|\\/)[^\\s"\'<>\\)\\],;]+',
+    '(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63})*\\.[A-Za-z]{2,63}\\b',
+    '(?<![A-Za-z0-9.\\-/])\\/{1,3}(?:Users|home|private|var\\/folders|tmp|etc|root|Volumes)\\/[^\\s"\'<>\\)\\],;]+',
+    '(?<![A-Za-z0-9])[A-Za-z]:(?:\\\\|\\/)[^\\s"\'<>\\)\\],;]+',
     '\\b(?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|APKA|AROA|ASCA)[A-Z0-9]{16}\\b',
-    '\\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-(?:api\\d{2}-)?[A-Za-z0-9_-]{16,}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{20,}|sk-(?:(?:proj|svcacct|admin)-)?[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]+|xox[abpors]-[A-Za-z0-9-]{10,}|xapp-\\d-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35})\\b',
+    '(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-(?:api\\d{2}-)?[A-Za-z0-9_-]{16,}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{20,}|sk-(?:(?:proj|svcacct|admin)-)?[A-Za-z0-9_-]{0,128}T3BlbkFJ[A-Za-z0-9_-]+|xox[abpors]-[A-Za-z0-9-]{10,}|xapp-\\d-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35})\\b',
   ].join('|'),
   'i'
 );
@@ -258,16 +258,22 @@ function isContainedPath(baseDir, candidatePath) {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-function hasForbiddenProtoKey(value, seen = new WeakSet()) {
+const MAX_PROTO_CHECK_DEPTH = 64;
+const MAX_PROTO_CHECK_NODES = 10000;
+
+function hasForbiddenProtoKey(value, seen = new WeakSet(), depth = 0, budget = { count: 0 }) {
   if (!value || typeof value !== 'object') return false;
+  if (depth > MAX_PROTO_CHECK_DEPTH) return true;
   if (seen.has(value)) return false;
+  budget.count += 1;
+  if (budget.count > MAX_PROTO_CHECK_NODES) return true;
   seen.add(value);
   if (Array.isArray(value)) {
-    return value.some((item) => hasForbiddenProtoKey(item, seen));
+    return value.some((item) => hasForbiddenProtoKey(item, seen, depth + 1, budget));
   }
   for (const key of Object.keys(value)) {
     if (FORBIDDEN_PROTO_KEYS.has(key)) return true;
-    if (hasForbiddenProtoKey(value[key], seen)) return true;
+    if (hasForbiddenProtoKey(value[key], seen, depth + 1, budget)) return true;
   }
   return false;
 }

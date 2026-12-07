@@ -182,7 +182,7 @@ function readCurrentVersion() {
   } catch {
     // Fallback to default version
   }
-  return '0.2.0';
+  return '0.2.1';
 }
 
 function getHomeDir(env = process.env) {

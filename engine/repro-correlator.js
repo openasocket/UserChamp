@@ -78,7 +78,12 @@ const DEFAULT_REPORT_REL_PATH = path.join('.local', 'repro-dossier.json');
 const MAX_LOG_BYTES = 1024 * 1024; // 1 MiB per customer log input
 const MAX_ALLOWED_LOG_BYTES = 2 * 1024 * 1024; // 2 MiB hard ceiling
 const MAX_GRAPH_BYTES = 8 * 1024 * 1024; // 8 MiB cap for read-only rustygraphify-out/graph.json
+const MAX_GRAPH_NODES = 100000;
+const MAX_GRAPH_EDGES = 200000;
 const MAX_AUDIT_BYTES = 4 * 1024 * 1024; // 4 MiB cap for read-only .ai-audit/annotations.jsonl
+const MAX_TOTAL_SRC_BYTES = 32 * 1024 * 1024; // 32 MiB pure-Node symbol scan budget
+const MAX_LOG_LINE_LENGTH = 8192;
+const DEFAULT_SCAN_TIMEOUT_MS = 30000;
 const MIN_OUTPUT_BYTES = 512;
 
 const MAX_EXTRACTED_FRAMES = 40;
@@ -458,8 +463,8 @@ function normalizeFrameSymbol(rawSymbol) {
   if (aliasMatch) {
     s = aliasMatch[2].trim() || aliasMatch[1].trim();
   }
-  // Remove leading punctuation or quotes
-  s = s.replace(/^["'`(<]+|["'`)>]+$/g, '').trim();
+  // Remove leading/trailing punctuation or quotes
+  s = s.replace(/^["'`(<]+/, '').replace(/(?<!["'`)>])["'`)>]+$/, '').trim();
   if (!s || s.includes('[redacted]')) return null;
   if (INTERNAL_RUST_SYMBOL_RE.test(s) || INTERNAL_GO_SYMBOL_RE.test(s) || INTERNAL_JVM_SYMBOL_RE.test(s)) {
     return null;
@@ -494,7 +499,7 @@ function expandSymbolCandidates(symbol) {
 }
 
 function normalizeFrameFilePath(rawPath) {
-  let p = String(rawPath || '').trim().replace(/^["'`(<]+|["'`)>]+$/g, '');
+  let p = String(rawPath || '').trim().replace(/^["'`(<]+/, '').replace(/(?<!["'`)>])["'`)>]+$/, '');
   if (!p || p.includes('[redacted]') || p.includes('\0')) {
     return { path: null, redactedPath: p.includes('[redacted]'), internal: false };
   }
@@ -623,7 +628,8 @@ function extractSignalsFromScrubbedLog(scrubbedText) {
 
   for (let idx = 0; idx < lines.length; idx++) {
     const lineNum = idx + 1;
-    const line = lines[idx];
+    const rawLine = lines[idx];
+    const line = rawLine.length > MAX_LOG_LINE_LENGTH ? rawLine.slice(0, MAX_LOG_LINE_LENGTH) : rawLine;
     if (!line || !line.trim()) continue;
 
     // Extract error codes on every scrubbed line
@@ -1072,10 +1078,18 @@ function lookupRustyGraph(resolvedRoot, frames, symbols, allowedFilesSet, option
     return { graphUsed: false, warnings };
   }
 
-  const nodes = Array.isArray(graphObj.nodes) ? graphObj.nodes : [];
-  const edges = Array.isArray(graphObj.edges)
+  const rawNodes = Array.isArray(graphObj.nodes) ? graphObj.nodes : [];
+  const rawEdges = Array.isArray(graphObj.edges)
     ? graphObj.edges
     : (Array.isArray(graphObj.links) ? graphObj.links : []);
+  const nodes = rawNodes.length > MAX_GRAPH_NODES ? rawNodes.slice(0, MAX_GRAPH_NODES) : rawNodes;
+  const edges = rawEdges.length > MAX_GRAPH_EDGES ? rawEdges.slice(0, MAX_GRAPH_EDGES) : rawEdges;
+  if (rawNodes.length > MAX_GRAPH_NODES || rawEdges.length > MAX_GRAPH_EDGES) {
+    warnings.push({
+      kind: 'graph-capped',
+      detail: `Capped graph traversal at ${MAX_GRAPH_NODES} nodes and ${MAX_GRAPH_EDGES} edges`,
+    });
+  }
 
   const nodeById = new Map();
   const nodesByLabelLower = new Map();
@@ -1191,26 +1205,46 @@ function lookupRustyGraph(resolvedRoot, frames, symbols, allowedFilesSet, option
 /**
  * Pure-Node bounded symbol search fallback (zero external CLIs required).
  */
-function searchSymbolsPureNode(searchTerms, sourceFiles, resolvedRoot) {
+function searchSymbolsPureNode(searchTerms, sourceFiles, resolvedRoot, options = {}) {
   const hits = [];
   if (searchTerms.length === 0 || sourceFiles.length === 0) {
-    return { engine: 'node-fallback', hits, filesScanned: 0 };
+    return { engine: 'node-fallback', hits, filesScanned: 0, timedOut: false, byteCapReached: false };
   }
+
+  const deadlineMs =
+    Number.isFinite(Number(options.deadlineMs)) ? Number(options.deadlineMs) : Infinity;
+  const maxTotalBytes =
+    Number.isFinite(Number(options.maxTotalBytes)) && Number(options.maxTotalBytes) > 0
+      ? Math.floor(Number(options.maxTotalBytes))
+      : MAX_TOTAL_SRC_BYTES;
 
   const hitsPerTerm = new Map();
   let filesScanned = 0;
+  let totalBytesRead = 0;
+  let timedOut = false;
+  let byteCapReached = false;
 
   for (const absPath of sourceFiles) {
+    if (Date.now() > deadlineMs) {
+      timedOut = true;
+      break;
+    }
+    if (totalBytesRead >= maxTotalBytes) {
+      byteCapReached = true;
+      break;
+    }
     let content;
     try {
       content = readRegularFileBounded(absPath, {
-        maxBytes: MAX_SRC_FILE_BYTES,
+        maxBytes: Math.min(MAX_SRC_FILE_BYTES, maxTotalBytes - totalBytesRead),
         baseDir: resolvedRoot,
         label: 'source file',
       });
     } catch {
       continue;
     }
+    totalBytesRead += Buffer.byteLength(content, 'utf8');
+    if (content.includes('\0')) continue;
     filesScanned += 1;
     const relPath = toPosixRel(resolvedRoot, absPath);
     let lines = null;
@@ -1241,6 +1275,8 @@ function searchSymbolsPureNode(searchTerms, sourceFiles, resolvedRoot) {
     engine: 'node-fallback',
     hits,
     filesScanned,
+    timedOut,
+    byteCapReached,
   };
 }
 
@@ -1562,11 +1598,27 @@ function mapSignalsToSource(signals, options) {
           kind: 'rg-fallback',
           detail: sanitizeText(`rg failed (${rgRes.error}); fell back to pure-Node scanner`, 120),
         });
-        searchResult = searchSymbolsPureNode(searchTerms, sourceFiles, resolvedRoot);
+        searchResult = searchSymbolsPureNode(searchTerms, sourceFiles, resolvedRoot, {
+          deadlineMs: Date.now() + DEFAULT_SCAN_TIMEOUT_MS,
+        });
       }
     } else {
-      searchResult = searchSymbolsPureNode(searchTerms, sourceFiles, resolvedRoot);
+      searchResult = searchSymbolsPureNode(searchTerms, sourceFiles, resolvedRoot, {
+        deadlineMs: Date.now() + DEFAULT_SCAN_TIMEOUT_MS,
+      });
     }
+  }
+  if (searchResult.timedOut) {
+    warnings.push({
+      kind: 'symbol-scan-timeout',
+      detail: `Symbol search reached ${DEFAULT_SCAN_TIMEOUT_MS}ms wall-clock deadline`,
+    });
+  }
+  if (searchResult.byteCapReached) {
+    warnings.push({
+      kind: 'source-byte-cap-reached',
+      detail: 'Symbol search reached total source byte cap',
+    });
   }
 
   for (const hit of searchResult.hits) {
@@ -2144,12 +2196,22 @@ function enforceReproByteCap(payload, maxBytes = MAX_JSON_OUTPUT_BYTES) {
     return out;
   }
 
-  // Stage 1: Trim secondary/verbose arrays first (frames, warnings, symbols, annotations)
+  // Stage 1: Trim secondary/verbose arrays first via O(log N) binary search
   const trimArray = (arr, minLen = 0) => {
-    while (arr.length > minLen && measure() > cap) {
-      arr.pop();
-      out.truncated = true;
+    if (!Array.isArray(arr) || arr.length <= minLen || measure() <= cap) return;
+    const orig = arr.slice();
+    out.truncated = true;
+    let lo = minLen;
+    let hi = orig.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      arr.length = 0;
+      for (let i = 0; i < mid; i++) arr.push(orig[i]);
+      if (measure() <= cap) lo = mid;
+      else hi = mid - 1;
     }
+    arr.length = 0;
+    for (let i = 0; i < lo; i++) arr.push(orig[i]);
   };
 
   trimArray(out.warnings, 0);
@@ -2191,31 +2253,50 @@ function enforceReproByteCap(payload, maxBytes = MAX_JSON_OUTPUT_BYTES) {
   }
   if (measure() <= cap) return out;
 
-  // Stage 3: Balance trimming across primary dossier lists
-  const listGetters = [
-    () => out.vibesCorrelation.matchedAnnotations,
-    () => out.scrubbedSignals.frames,
-    () => out.scrubbedSignals.symbols,
-    () => out.matchedFiles,
-    () => out.errorHints,
-    () => out.recentCommits,
-    () => out.scrubbedSignals.exceptions,
-    () => out.scrubbedSignals.errorCodes,
-  ];
+  // Stage 3: Balance trimming across primary dossier lists via O(log N) binary search
+  const targetArrays = [
+    out.vibesCorrelation.matchedAnnotations,
+    out.scrubbedSignals.frames,
+    out.scrubbedSignals.symbols,
+    out.matchedFiles,
+    out.errorHints,
+    out.recentCommits,
+    out.scrubbedSignals.exceptions,
+    out.scrubbedSignals.errorCodes,
+  ].filter(Array.isArray);
 
-  while (measure() > cap) {
-    let longest = null;
-    let longestLen = 0;
-    for (const getArr of listGetters) {
-      const arr = getArr();
-      if (Array.isArray(arr) && arr.length > longestLen) {
-        longestLen = arr.length;
-        longest = arr;
+  const origTargets = targetArrays.map((arr) => arr.slice());
+  const maxTargetLen = Math.max(0, ...origTargets.map((arr) => arr.length));
+  if (maxTargetLen > 0 && measure() > cap) {
+    out.truncated = true;
+    const applyUniformCap = (limit) => {
+      for (let i = 0; i < targetArrays.length; i++) {
+        const arr = targetArrays[i];
+        const orig = origTargets[i];
+        const nextLen = Math.min(orig.length, limit);
+        arr.length = 0;
+        for (let j = 0; j < nextLen; j++) arr.push(orig[j]);
+      }
+    };
+    let lo = 0;
+    let hi = maxTargetLen;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      applyUniformCap(mid);
+      if (measure() <= cap) lo = mid;
+      else hi = mid - 1;
+    }
+    applyUniformCap(lo);
+    if (lo < maxTargetLen && measure() <= cap) {
+      for (let i = 0; i < targetArrays.length; i++) {
+        if (origTargets[i].length > lo) {
+          targetArrays[i].push(origTargets[i][lo]);
+          if (measure() > cap) {
+            targetArrays[i].pop();
+          }
+        }
       }
     }
-    if (!longest || longestLen === 0) break;
-    longest.pop();
-    out.truncated = true;
   }
 
   if (measure() <= cap) return out;

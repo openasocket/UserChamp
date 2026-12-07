@@ -203,7 +203,7 @@ function upsertFencedBlock(existingContent, fencedBlock) {
     const endPos = endIdx + RULE_END.length;
     return existingContent.slice(0, startIdx) + fencedBlock + existingContent.slice(endPos);
   }
-  const trimmed = existingContent.replace(/\s+$/, '');
+  const trimmed = existingContent.trimEnd();
   return trimmed ? `${trimmed}\n\n${fencedBlock}\n` : `${fencedBlock}\n`;
 }
 
@@ -224,9 +224,9 @@ function removeFencedBlock(existingContent) {
   } else if (!hasBefore) {
     next = after.replace(/^(?:\r?\n)+/, '');
   } else if (!hasAfter) {
-    next = before.replace(/\s+$/, '') + '\n';
+    next = before.trimEnd() + '\n';
   } else {
-    next = before.replace(/\s+$/, '') + '\n\n' + after.replace(/^(?:\r?\n)+/, '');
+    next = before.trimEnd() + '\n\n' + after.replace(/^(?:\r?\n)+/, '');
   }
   return { content: next, found: true };
 }

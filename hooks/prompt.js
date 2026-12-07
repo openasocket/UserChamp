@@ -464,7 +464,7 @@ function handleSubcommand(cmd, cwd, env = process.env, options = {}) {
       if (hasSensitive) {
         return 'USERCHAMP kb rejected path containing a URL, email, IP, or local filesystem path.';
       }
-      const norm = item.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+      const norm = item.replace(/\\/g, '/').replace(/^\.\//, '').replace(/(?<!\/)\/+$/, '');
       if (norm && !cleaned.includes(norm)) cleaned.push(norm);
     }
     const saved = writeStore(cwd, { kbPaths: cleaned }, env);

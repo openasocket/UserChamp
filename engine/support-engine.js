@@ -189,10 +189,19 @@ function cloneJsonSafe(value) {
   }
 }
 
+const MAX_OBJECT_WALK_NODES = 10000;
+const KB_WALK_TIMEOUT_MS = 10000;
+
 function collectArrayRefs(rootObj, maxDepth = 3) {
   const refs = [];
+  const seen = new WeakSet();
+  let nodeCount = 0;
   const visit = (node, prefix, depth) => {
     if (!node || typeof node !== 'object' || depth > maxDepth) return;
+    if (seen.has(node)) return;
+    nodeCount += 1;
+    if (nodeCount > MAX_OBJECT_WALK_NODES) return;
+    seen.add(node);
     if (Array.isArray(node)) {
       refs.push({ path: prefix, arr: node });
       return;
@@ -213,8 +222,12 @@ function collectArrayRefs(rootObj, maxDepth = 3) {
   return refs;
 }
 
-function shortenStringsInPlace(node, maxStrBytes, protectedKeys, depth = 0) {
+function shortenStringsInPlace(node, maxStrBytes, protectedKeys, depth = 0, seen = new WeakSet(), budget = { count: 0 }) {
   if (!node || typeof node !== 'object' || depth > 5) return false;
+  if (seen.has(node)) return false;
+  budget.count += 1;
+  if (budget.count > MAX_OBJECT_WALK_NODES) return false;
+  seen.add(node);
   let changed = false;
   if (Array.isArray(node)) {
     for (let i = 0; i < node.length; i++) {
@@ -222,7 +235,7 @@ function shortenStringsInPlace(node, maxStrBytes, protectedKeys, depth = 0) {
         node[i] = truncateUtf8(node[i], maxStrBytes);
         changed = true;
       } else if (node[i] && typeof node[i] === 'object') {
-        if (shortenStringsInPlace(node[i], maxStrBytes, protectedKeys, depth + 1)) {
+        if (shortenStringsInPlace(node[i], maxStrBytes, protectedKeys, depth + 1, seen, budget)) {
           changed = true;
         }
       }
@@ -237,7 +250,7 @@ function shortenStringsInPlace(node, maxStrBytes, protectedKeys, depth = 0) {
       node[key] = truncateUtf8(val, maxStrBytes);
       changed = true;
     } else if (val && typeof val === 'object') {
-      if (shortenStringsInPlace(val, maxStrBytes, protectedKeys, depth + 1)) {
+      if (shortenStringsInPlace(val, maxStrBytes, protectedKeys, depth + 1, seen, budget)) {
         changed = true;
       }
     }
@@ -305,22 +318,38 @@ function formatBoundedJsonOutput(payload, options = {}) {
     out.artifactPath = effectiveArtifactPath;
   }
 
-  // Stage 1: Deterministically trim detail arrays (longest-first, alphabetical tie-break).
+  // Stage 1: Deterministically trim detail arrays via O(log N) binary search (alphabetical tie-break).
   const arrayRefs = collectArrayRefs(out, 3);
-  while (measure() > cap) {
-    let best = null;
-    for (const ref of arrayRefs) {
-      if (ref.arr.length > 0 && (!best || ref.arr.length > best.arr.length)) {
-        best = ref;
+  const origArrays = arrayRefs.map((ref) => ref.arr.slice());
+  const maxArrLen = Math.max(0, ...origArrays.map((a) => a.length));
+  if (maxArrLen > 0 && measure() > cap) {
+    const applyUniformCap = (limit) => {
+      for (let i = 0; i < arrayRefs.length; i++) {
+        const arr = arrayRefs[i].arr;
+        const orig = origArrays[i];
+        const nextLen = Math.min(orig.length, limit);
+        arr.length = 0;
+        for (let j = 0; j < nextLen; j++) arr.push(orig[j]);
       }
+    };
+    let lo = 0;
+    let hi = maxArrLen;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      applyUniformCap(mid);
+      if (measure() <= cap) lo = mid;
+      else hi = mid - 1;
     }
-    if (!best) break;
-
-    const currentBytes = measure();
-    if (best.arr.length > 32 && currentBytes > cap * 2) {
-      best.arr.length = Math.floor(best.arr.length / 2);
-    } else {
-      best.arr.pop();
+    applyUniformCap(lo);
+    if (lo < maxArrLen && measure() <= cap) {
+      for (let i = 0; i < arrayRefs.length; i++) {
+        if (origArrays[i].length > lo) {
+          arrayRefs[i].arr.push(origArrays[i][lo]);
+          if (measure() > cap) {
+            arrayRefs[i].arr.pop();
+          }
+        }
+      }
     }
   }
 
@@ -548,9 +577,23 @@ function readInboxIntegritySafe(resolvedRoot) {
 function countMarkdownFilesReadOnly(dirPath, resolvedRoot) {
   let count = 0;
   let capped = false;
+  const visitedDirs = new Set();
+  const deadlineMs = Date.now() + KB_WALK_TIMEOUT_MS;
+  try {
+    const rootSt = fs.lstatSync(dirPath);
+    if (typeof rootSt.dev === 'number' && typeof rootSt.ino === 'number') {
+      visitedDirs.add(`${rootSt.dev}:${rootSt.ino}`);
+    }
+  } catch {
+    return { count: 0, capped: false };
+  }
   const stack = [{ dir: dirPath, depth: 0 }];
 
   while (stack.length > 0) {
+    if (Date.now() > deadlineMs) {
+      capped = true;
+      break;
+    }
     const { dir, depth } = stack.pop();
     if (depth > MAX_KB_WALK_DEPTH) continue;
     let entries;
@@ -572,6 +615,12 @@ function countMarkdownFilesReadOnly(dirPath, resolvedRoot) {
       }
       if (st.isSymbolicLink()) continue;
       if (st.isDirectory()) {
+        const key =
+          typeof st.dev === 'number' && typeof st.ino === 'number'
+            ? `${st.dev}:${st.ino}`
+            : null;
+        if (key && visitedDirs.has(key)) continue;
+        if (key) visitedDirs.add(key);
         stack.push({ dir: full, depth: depth + 1 });
       } else if (st.isFile() && /\.(?:md|mdx)$/i.test(name)) {
         count += 1;

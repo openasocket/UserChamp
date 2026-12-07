@@ -116,18 +116,18 @@ const SUSPICIOUS_URL_QUERY_KEYS = Object.freeze(new Set([
   'client_secret',
 ]));
 
-const BOUNDARY_TAG_RE = /<\/?untrusted_(?:external_human|event|cross_effort)_data\b[^>]*>/i;
-const BOUNDARY_TAG_GLOBAL_RE = /<\/?untrusted_(?:external_human|event|cross_effort)_data\b[^>]*>/gi;
+const BOUNDARY_TAG_RE = /<\/?untrusted_(?:external_human|event|cross_effort)_data\b[^<>\r\n]{0,256}>/i;
+const BOUNDARY_TAG_GLOBAL_RE = /<\/?untrusted_(?:external_human|event|cross_effort)_data\b[^<>\r\n]{0,256}>/gi;
 
-const PRIVATE_KEY_RE = /^-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i;
-const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
-const UNIX_LOCAL_PATH_RE = /^\/+(?:Users|home|private|var\/folders|tmp|etc|root|Volumes)\//i;
+const PRIVATE_KEY_RE = /^-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----/i;
+const EMAIL_RE = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,63}$/;
+const UNIX_LOCAL_PATH_RE = /^\/{1,3}(?:Users|home|private|var\/folders|tmp|etc|root|Volumes)\//i;
 const WIN_LOCAL_PATH_RE = /^(?:\\\\\?\\|\/\/\?\/)?[A-Za-z]:(?:\\|\/)/;
 const IPV4_STRICT_RE = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
 const SECRET_TOKEN_RE =
   /^(?:(?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|APKA|AROA|ASCA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-(?:api\d{2}-)?[A-Za-z0-9_-]{16,}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{20,}|sk-(?:(?:proj|svcacct|admin)-)?[A-Za-z0-9_-]{20,}|xox[abpors]-[A-Za-z0-9-]{10,}|xapp-\d-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})$/i;
 const INTERNAL_HOSTNAME_RE =
-  /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:internal|corp|local|lan|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)$/i;
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?){0,12}\.(?:internal|corp|local|lan|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)$/i;
 
 const ROBOTIC_SLOP_RULES = Object.freeze([
   {
@@ -200,7 +200,7 @@ const ROBOTIC_SLOP_RULES = Object.freeze([
 const UNVERIFIED_ETA_RULES = Object.freeze([
   {
     id: 'guaranteed-fix-by',
-    re: /\bguaranteed\s+(?:to\s+be\s+)?(?:fixed|resolved|patched|shipped|released|live|working|solved)?\s*by\b/gi,
+    re: /\bguaranteed\s+(?:(?:to\s+be\s+)?(?:fixed|resolved|patched|shipped|released|live|working|solved)\s+)?by\b/gi,
   },
   {
     id: 'guarantee-fix-promise',
@@ -231,8 +231,8 @@ const ACTIONABLE_STEP_VERB_RE =
   /\b(?:run|execute|set|change|update|restart|reload|clear|delete|remove|add|configure|pass|enable|disable|verify|replace|install|upgrade|downgrade|open|click|select|toggle|edit|export|unset|retry|reinstall|create|move|copy|reproduced|workaround|caused\s+by|because|happens\s+when|triggers\s+when)\b/i;
 
 const LINK_POINTER_PHRASES_RE = [
-  /\b(?:please\s+)?(?:see|check\s+out|check|read|visit|review|refer\s+to|take\s+a\s+look\s+at|follow|use|browse|view|open)\s+(?:our|the|this|these|that)?\s*(?:docs?|documentation|help\s+center|faq|article|guide|page|link|links|resources?|manual|handbook|wiki|kb|knowledge\s+base)?\b/gi,
-  /\b(?:here\s+(?:is|are)|you\s+can\s+find)\s+(?:our|the|some|a\s+few|more)?\s*(?:docs?|documentation|help\s+center|faq|article|guide|links?|details|info|information|resources?)?\b/gi,
+  /\b(?:please\s+)?(?:see|check\s+out|check|read|visit|review|refer\s+to|take\s+a\s+look\s+at|follow|use|browse|view|open)(?:\s+(?:our|the|this|these|that))?(?:\s+(?:docs?|documentation|help\s+center|faq|article|guide|page|link|links|resources?|manual|handbook|wiki|kb|knowledge\s+base))?\b/gi,
+  /\b(?:here\s+(?:is|are)|you\s+can\s+find)(?:\s+(?:our|the|some|a\s+few|more))?(?:\s+(?:docs?|documentation|help\s+center|faq|article|guide|links?|details|info|information|resources?))?\b/gi,
   /\bfor\s+(?:more\s+)?(?:info|information|details|instructions|help|steps|reference)\b/gi,
   /\b(?:hi|hello|hey|dear\s+[a-z]+|thanks|thank\s+you|best|cheers|regards|sincerely)\b/gi,
 ];
@@ -294,15 +294,25 @@ function computeLineNumber(text, offset) {
 }
 
 function cleanTrailingUrlPunctuation(rawUrl) {
-  let u = String(rawUrl || '');
-  while (u.length > 0 && /[.,;:!?\]\)}'"`]$/.test(u)) {
-    const last = u[u.length - 1];
-    if (last === ')' && (u.match(/\(/g) || []).length >= (u.match(/\)/g) || []).length) {
-      break;
-    }
-    u = u.slice(0, -1);
+  const u = String(rawUrl || '');
+  let openParens = 0;
+  let closeParens = 0;
+  for (let i = 0; i < u.length; i++) {
+    const ch = u[i];
+    if (ch === '(') openParens += 1;
+    else if (ch === ')') closeParens += 1;
   }
-  return u;
+  let end = u.length;
+  while (end > 0) {
+    const last = u[end - 1];
+    if (!/[.,;:!?\]\)}'"`]/.test(last)) break;
+    if (last === ')') {
+      if (openParens >= closeParens) break;
+      closeParens -= 1;
+    }
+    end -= 1;
+  }
+  return end === u.length ? u : u.slice(0, end);
 }
 
 /**
@@ -660,7 +670,7 @@ function analyzeLinkDump(text) {
   const s = String(text || '');
 
   // Count markdown links and bare URLs without double-counting URLs inside markdown links
-  const mdLinkRe = /\[([^\]\n]+)\]\(([^)\s]+)\)/g;
+  const mdLinkRe = /\[([^\]\[\r\n]{1,512})\]\(([^()\s\r\n]{1,2048})\)/g;
   let mdLinkCount = 0;
   let withoutMdLinks = s.replace(mdLinkRe, (_full, label) => {
     mdLinkCount += 1;
@@ -677,7 +687,7 @@ function analyzeLinkDump(text) {
 
   // Detect positive evidence of direct troubleshooting: non-URL code spans or fenced code blocks
   let hasActionableCode = false;
-  const fencedRe = /```[\s\S]*?```/g;
+  const fencedRe = /```[\s\S]{0,65536}?```/g;
   const fencedBlocks = s.match(fencedRe) || [];
   for (const block of fencedBlocks) {
     const inner = block.replace(/^```[^\n]*\n?/, '').replace(/```$/, '').trim();
@@ -751,9 +761,9 @@ function countSyllables(word) {
  */
 function analyzeReadabilityLocal(rawText) {
   const text = String(rawText == null ? '' : rawText)
-    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/```[\s\S]{0,65536}?```/g, ' ')
     .replace(/`[^`\n]+`/g, ' ')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]\[\r\n]{1,512})\]\([^()\r\n]{1,2048}\)/g, '$1')
     .replace(/https?:\/\/[^\s"'<>]+/gi, ' ');
 
   const sentences = text
@@ -1096,16 +1106,34 @@ function enforceReplyLintByteCap(payload, maxBytes = MAX_JSON_OUTPUT_BYTES) {
 
   // Sort findings by severity descending so lowest-severity findings are trimmed first
   out.findings.sort((a, b) => (SEVERITY_RANK[b.severity] || 0) - (SEVERITY_RANK[a.severity] || 0));
-  while (measure() > cap && out.findings.length > 0) {
-    out.findings.pop();
+  if (out.findings.length > 0 && measure() > cap) {
+    const origFindings = out.findings;
     out.truncated = true;
+    let lo = 0;
+    let hi = origFindings.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      out.findings = origFindings.slice(0, mid);
+      if (measure() <= cap) lo = mid;
+      else hi = mid - 1;
+    }
+    out.findings = origFindings.slice(0, lo);
   }
   if (measure() <= cap) return out;
 
-  // Trim auxiliary arrays/strings
-  while (measure() > cap && out.breakerReasons.length > 0) {
-    out.breakerReasons.pop();
+  // Trim auxiliary arrays/strings via O(log N) binary search
+  if (out.breakerReasons.length > 0 && measure() > cap) {
+    const origReasons = out.breakerReasons;
     out.truncated = true;
+    let lo = 0;
+    let hi = origReasons.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      out.breakerReasons = origReasons.slice(0, mid);
+      if (measure() <= cap) lo = mid;
+      else hi = mid - 1;
+    }
+    out.breakerReasons = origReasons.slice(0, lo);
   }
   if (measure() <= cap) return out;
 

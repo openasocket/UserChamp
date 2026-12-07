@@ -1652,7 +1652,8 @@ function scoreClusterWithRubrics(rawCluster, prepared, rubrics) {
   const slugWords = (topKeywords.slice(0, 3).join('-') || 'cluster')
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
+    .replace(/^-+/, '')
+    .replace(/(?<!-)-+$/, '')
     .slice(0, 36);
   const clusterKey = `${bestCategory.id}:${slugWords || 'triage'}`;
 
@@ -2068,14 +2069,29 @@ function enforceTicketClusterByteCap(payload, maxBytes = MAX_JSON_OUTPUT_BYTES) 
   }));
   if (measure() <= cap) return out;
 
-  // Step 4: Evenly trim proposals and clusters from the tail (preserving highest-severity first)
-  while (measure() > cap && (out.clusters.length > 0 || out.inbox.proposals.length > 0)) {
-    if (out.inbox.proposals.length >= out.clusters.length && out.inbox.proposals.length > 0) {
-      out.inbox.proposals.pop();
-    } else if (out.clusters.length > 0) {
-      out.clusters.pop();
-    } else {
-      break;
+  // Step 4: Evenly trim proposals and clusters via O(log N) binary search
+  const origClusters = out.clusters;
+  const origProposals = out.inbox.proposals;
+  const maxPairLen = Math.max(origClusters.length, origProposals.length);
+  if (maxPairLen > 0 && measure() > cap) {
+    let lo = 0;
+    let hi = maxPairLen;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      out.clusters = origClusters.slice(0, mid);
+      out.inbox.proposals = origProposals.slice(0, mid);
+      if (measure() <= cap) lo = mid;
+      else hi = mid - 1;
+    }
+    out.clusters = origClusters.slice(0, lo);
+    out.inbox.proposals = origProposals.slice(0, lo);
+    if (lo < origClusters.length && measure() <= cap) {
+      out.clusters = origClusters.slice(0, lo + 1);
+      if (measure() > cap) out.clusters = origClusters.slice(0, lo);
+    }
+    if (lo < origProposals.length && measure() <= cap) {
+      out.inbox.proposals = origProposals.slice(0, lo + 1);
+      if (measure() > cap) out.inbox.proposals = origProposals.slice(0, lo);
     }
   }
   if (measure() <= cap) return out;

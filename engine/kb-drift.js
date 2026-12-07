@@ -49,8 +49,37 @@ const MAX_KB_FILES = 500;
 const MAX_KB_FILE_BYTES = 512 * 1024; // 512 KiB per KB markdown file
 const MAX_SRC_FILES = 2500;
 const MAX_SRC_FILE_BYTES = 1024 * 1024; // 1 MiB per source file
+const MAX_TOTAL_SRC_BYTES = 32 * 1024 * 1024; // 32 MiB total pure-Node scan budget
+const MAX_WALK_DEPTH = 16;
+const MAX_LINE_LENGTH = 16384;
+const DEFAULT_SCAN_TIMEOUT_MS = 30000;
 const MAX_FOUNDRY_INPUT_BYTES = 64 * 1024;
 const MIN_OUTPUT_BYTES = 512;
+
+const SKIP_LOCKFILES = Object.freeze(new Set([
+  'package-lock.json',
+  'yarn.lock',
+  'pnpm-lock.yaml',
+  'cargo.lock',
+  'poetry.lock',
+  'composer.lock',
+  'gemfile.lock',
+  'go.sum',
+]));
+
+function isSkippedGeneratedOrLockfile(fileName) {
+  const lower = String(fileName || '').toLowerCase();
+  if (SKIP_LOCKFILES.has(lower)) return true;
+  if (
+    lower.endsWith('.min.js') ||
+    lower.endsWith('.min.css') ||
+    lower.endsWith('.bundle.js') ||
+    lower.endsWith('.map')
+  ) {
+    return true;
+  }
+  return false;
+}
 
 const KB_EXTENSIONS = Object.freeze(new Set(['.md', '.mdx', '.markdown']));
 const EXPLICIT_KB_FILE_EXTENSIONS = Object.freeze(new Set(['.md', '.mdx', '.markdown', '.txt']));
@@ -267,9 +296,28 @@ function resolveKbFiles(options = {}) {
       continue;
     }
 
-    const stack = [resolvedTarget];
+    const maxDepth =
+      Number.isFinite(Number(options.maxDepth)) && Number(options.maxDepth) >= 0
+        ? Math.floor(Number(options.maxDepth))
+        : MAX_WALK_DEPTH;
+    const deadlineMs =
+      Number.isFinite(Number(options.deadlineMs)) ? Number(options.deadlineMs) : Infinity;
+    const visitedDirs = new Set();
+    if (typeof st.dev === 'number' && typeof st.ino === 'number') {
+      visitedDirs.add(`${st.dev}:${st.ino}`);
+    }
+
+    const stack = [{ dir: resolvedTarget, depth: 0 }];
     while (stack.length > 0) {
-      const currentDir = stack.pop();
+      if (Date.now() > deadlineMs) {
+        warnings.push({
+          kind: 'kb-scan-timeout',
+          detail: 'KB file discovery reached wall-clock deadline',
+        });
+        break;
+      }
+      const { dir: currentDir, depth } = stack.pop();
+      if (depth > maxDepth) continue;
       let entries;
       try {
         entries = fs.readdirSync(currentDir).sort();
@@ -293,7 +341,15 @@ function resolveKbFiles(options = {}) {
         }
         if (entryStat.isDirectory()) {
           if (name === '.git' || name === 'node_modules') continue;
-          stack.push(full);
+          const dirKey =
+            typeof entryStat.dev === 'number' && typeof entryStat.ino === 'number'
+              ? `${entryStat.dev}:${entryStat.ino}`
+              : null;
+          if (dirKey && visitedDirs.has(dirKey)) continue;
+          if (dirKey) visitedDirs.add(dirKey);
+          if (depth + 1 <= maxDepth) {
+            stack.push({ dir: full, depth: depth + 1 });
+          }
           continue;
         }
         if (!entryStat.isFile()) continue;
@@ -438,7 +494,8 @@ function extractKbTokensFromContent(content, relFile, buckets) {
 
   for (let idx = 0; idx < lines.length; idx++) {
     const lineNum = idx + 1;
-    const line = lines[idx];
+    const rawLine = lines[idx];
+    const line = rawLine.length > MAX_LINE_LENGTH ? rawLine.slice(0, MAX_LINE_LENGTH) : rawLine;
 
     // Toggle fenced code blocks
     const fenceMatch = line.match(/^\s*(`{3,}|~{3,})\s*([A-Za-z0-9_-]*)/);
@@ -652,10 +709,13 @@ function extractKbTokensFromContent(content, relFile, buckets) {
     }
 
     // 3d. UI navigation breadcrumbs (e.g., **Settings > Billing > Cancel Plan**)
-    const breadcrumbRe = /\*\*([^*\n]{3,100}(?:\s*(?:>|→|›)\s*[^*\n]{2,60})+)\*\*/g;
+    const boldSpanRe = /\*\*([^*\n]{3,200})\*\*/g;
     let bcm;
-    while ((bcm = breadcrumbRe.exec(line)) !== null) {
-      const segments = bcm[1].split(/\s*(?:>|→|›)\s*/);
+    while ((bcm = boldSpanRe.exec(line)) !== null) {
+      const inner = bcm[1];
+      if (!/[>→›]/.test(inner)) continue;
+      const segments = inner.split(/[>→›]/);
+      if (segments.length < 2) continue;
       for (const seg of segments) {
         const cleaned = cleanUiLabel(seg);
         if (cleaned) {
@@ -790,15 +850,27 @@ function scanFalseCertClaims(content, relFile) {
  * Collects bounded, symlink-safe source file paths under `sourceRoots`, excluding
  * `.git`, `node_modules`, `.local`, `docs`, binary assets, and resolved KB directories.
  */
-function collectSourceFiles(resolvedRoot, sourceRoots, resolvedKbRoots, explicitSrc) {
+function collectSourceFiles(resolvedRoot, sourceRoots, resolvedKbRoots, explicitSrc, options = {}) {
   const files = [];
   const seen = new Set();
+  const visitedDirs = new Set();
+  const maxDepth =
+    Number.isFinite(Number(options.maxDepth)) && Number(options.maxDepth) >= 0
+      ? Math.floor(Number(options.maxDepth))
+      : MAX_WALK_DEPTH;
+  const deadlineMs =
+    Number.isFinite(Number(options.deadlineMs)) ? Number(options.deadlineMs) : Infinity;
   let capped = false;
+  let timedOut = false;
 
   const isExcludedKbPath = (candidate) =>
     resolvedKbRoots.some((kbRoot) => isPathWithin(kbRoot, candidate));
 
   for (const srcRoot of sourceRoots) {
+    if (Date.now() > deadlineMs) {
+      timedOut = true;
+      break;
+    }
     let st;
     try {
       st = fs.lstatSync(srcRoot);
@@ -807,7 +879,8 @@ function collectSourceFiles(resolvedRoot, sourceRoots, resolvedKbRoots, explicit
     }
     if (st.isSymbolicLink()) continue;
     if (st.isFile()) {
-      if (!isExcludedKbPath(srcRoot) && !seen.has(srcRoot)) {
+      const baseName = path.basename(srcRoot);
+      if (!isExcludedKbPath(srcRoot) && !seen.has(srcRoot) && !isSkippedGeneratedOrLockfile(baseName)) {
         const ext = path.extname(srcRoot).toLowerCase();
         if (!BINARY_EXTENSIONS.has(ext)) {
           seen.add(srcRoot);
@@ -818,9 +891,18 @@ function collectSourceFiles(resolvedRoot, sourceRoots, resolvedKbRoots, explicit
     }
     if (!st.isDirectory()) continue;
 
-    const stack = [srcRoot];
+    if (typeof st.dev === 'number' && typeof st.ino === 'number') {
+      visitedDirs.add(`${st.dev}:${st.ino}`);
+    }
+
+    const stack = [{ dir: srcRoot, depth: 0 }];
     while (stack.length > 0) {
-      const dir = stack.pop();
+      if (Date.now() > deadlineMs) {
+        timedOut = true;
+        break;
+      }
+      const { dir, depth } = stack.pop();
+      if (depth > maxDepth) continue;
       let entries;
       try {
         entries = fs.readdirSync(dir).sort();
@@ -842,10 +924,19 @@ function collectSourceFiles(resolvedRoot, sourceRoots, resolvedKbRoots, explicit
             // If user explicitly targeted a directory like `docs/src`, allow `docs` only when explicit
             if (!(explicitSrc && name === 'docs')) continue;
           }
-          stack.push(full);
+          const dirKey =
+            typeof entryStat.dev === 'number' && typeof entryStat.ino === 'number'
+              ? `${entryStat.dev}:${entryStat.ino}`
+              : null;
+          if (dirKey && visitedDirs.has(dirKey)) continue;
+          if (dirKey) visitedDirs.add(dirKey);
+          if (depth + 1 <= maxDepth) {
+            stack.push({ dir: full, depth: depth + 1 });
+          }
           continue;
         }
         if (!entryStat.isFile()) continue;
+        if (isSkippedGeneratedOrLockfile(name)) continue;
         const ext = path.extname(name).toLowerCase();
         if (BINARY_EXTENSIONS.has(ext)) continue;
         if (entryStat.size > MAX_SRC_FILE_BYTES) continue;
@@ -858,13 +949,13 @@ function collectSourceFiles(resolvedRoot, sourceRoots, resolvedKbRoots, explicit
           files.push(full);
         }
       }
-      if (capped) break;
+      if (capped || timedOut) break;
     }
-    if (capped) break;
+    if (capped || timedOut) break;
   }
 
   files.sort();
-  return { files, capped };
+  return { files, capped, timedOut };
 }
 
 function matchHttpNumericInText(text, code) {
@@ -875,10 +966,16 @@ function matchHttpNumericInText(text, code) {
 /**
  * Pure-Node deterministic bounded source verifier (zero external CLIs required).
  */
-function verifyTokensPureNode(tokenEntries, sourceFiles, resolvedRoot) {
+function verifyTokensPureNode(tokenEntries, sourceFiles, resolvedRoot, options = {}) {
   const foundSet = new Set();
   const remaining = new Map();
   const dottedSegmentNeeds = new Map(); // tokenKey -> Set of missing segments
+  const deadlineMs =
+    Number.isFinite(Number(options.deadlineMs)) ? Number(options.deadlineMs) : Infinity;
+  const maxTotalBytes =
+    Number.isFinite(Number(options.maxTotalBytes)) && Number(options.maxTotalBytes) > 0
+      ? Math.floor(Number(options.maxTotalBytes))
+      : MAX_TOTAL_SRC_BYTES;
 
   for (let i = 0; i < tokenEntries.length; i++) {
     const entry = tokenEntries[i];
@@ -889,18 +986,32 @@ function verifyTokensPureNode(tokenEntries, sourceFiles, resolvedRoot) {
   }
 
   let filesRead = 0;
+  let totalBytesRead = 0;
+  let timedOut = false;
+  let byteCapReached = false;
+
   for (const filePath of sourceFiles) {
     if (remaining.size === 0) break;
+    if (Date.now() > deadlineMs) {
+      timedOut = true;
+      break;
+    }
+    if (totalBytesRead >= maxTotalBytes) {
+      byteCapReached = true;
+      break;
+    }
     let content;
     try {
       content = readRegularFileBounded(filePath, {
-        maxBytes: MAX_SRC_FILE_BYTES,
+        maxBytes: Math.min(MAX_SRC_FILE_BYTES, maxTotalBytes - totalBytesRead),
         baseDir: resolvedRoot,
         label: 'source file',
       });
     } catch {
       continue;
     }
+    totalBytesRead += Buffer.byteLength(content, 'utf8');
+    if (content.includes('\0')) continue;
     filesRead += 1;
     let contentLower = null;
 
@@ -948,6 +1059,8 @@ function verifyTokensPureNode(tokenEntries, sourceFiles, resolvedRoot) {
     engine: 'node-fallback',
     foundIndices: foundSet,
     sourceFilesScanned: filesRead,
+    timedOut,
+    byteCapReached,
   };
 }
 
@@ -1149,7 +1262,7 @@ function extractMarkdownLinks(content) {
 
     // Strip inline code spans so example links inside backticks are ignored
     const cleanedLine = line.replace(/`[^`\n]+`/g, '');
-    const linkRe = /!?\[[^\]]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g;
+    const linkRe = /!?\[[^\]\[\r\n]{0,512}\]\([ \t]{0,8}([^()\s\r\n]{1,2048})(?:[ \t]{1,8}"[^"\r\n]{0,256}")?[ \t]{0,8}\)/g;
     let m;
     while ((m = linkRe.exec(cleanedLine)) !== null) {
       const rawTarget = m[1].replace(/^<|>$/g, '').trim();
@@ -1163,7 +1276,7 @@ function extractMarkdownLinks(content) {
 function slugifyMarkdownHeading(rawHeading) {
   return String(rawHeading || '')
     .replace(/`([^`]+)`/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]\[\r\n]{1,512})\]\([^()\r\n]{1,2048}\)/g, '$1')
     .replace(/[*_~]/g, '')
     .toLowerCase()
     .trim()
@@ -1194,9 +1307,10 @@ function extractMarkdownAnchors(content) {
     }
     if (inFence) continue;
 
-    const headingMatch = line.match(/^\s*#{1,6}\s+(.+?)\s*#*\s*$/);
+    const headingMatch = line.match(/^\s*#{1,6}\s+(.+)$/);
     if (headingMatch) {
-      const baseSlug = slugifyMarkdownHeading(headingMatch[1]);
+      const cleanedHeading = headingMatch[1].trim().replace(/(?<!#)#+$/, '').trim();
+      const baseSlug = slugifyMarkdownHeading(cleanedHeading);
       if (baseSlug) {
         const count = slugCounts.get(baseSlug) || 0;
         slugCounts.set(baseSlug, count + 1);
@@ -1204,7 +1318,7 @@ function extractMarkdownAnchors(content) {
       }
     }
 
-    const htmlAnchorRe = /<a\b[^>]*\b(?:id|name)=["']([^"']+)["']/gi;
+    const htmlAnchorRe = /<a\b[^<>\r\n]{0,512}\b(?:id|name)=["']([^"'<>\r\n]{1,128})["']/gi;
     let am;
     while ((am = htmlAnchorRe.exec(line)) !== null) {
       const id = String(am[1] || '').trim().toLowerCase();
@@ -1614,9 +1728,9 @@ function runLocalReadabilitySlopLint(kbDocs) {
 
   for (const doc of kbDocs) {
     const text = String(doc.content || '')
-      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/```[\s\S]{0,65536}?```/g, ' ')
       .replace(/`[^`\n]+`/g, ' ')
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+      .replace(/\[([^\]\[\r\n]{1,512})\]\([^()\r\n]{1,2048}\)/g, '$1');
 
     for (const rule of SLOP_PHRASES) {
       rule.re.lastIndex = 0;
@@ -1632,7 +1746,7 @@ function runLocalReadabilitySlopLint(kbDocs) {
     }
 
     const sentences = text
-      .split(/[.!?]+(?:\s+|$)/)
+      .split(/(?<![.!?])[.!?]+(?:\s+|$)/)
       .map((s) => s.trim())
       .filter((s) => /[A-Za-z]/.test(s));
     const words = text.match(/\b[A-Za-z][A-Za-z'-]*\b/g) || [];
@@ -1769,19 +1883,38 @@ function enforceKbDriftByteCap(payload, maxBytes = MAX_JSON_OUTPUT_BYTES) {
     return out;
   }
 
-  // Trim from the currently longest detail array until within budget
-  while (measure() > cap) {
-    let longestKey = null;
-    let longestLen = 0;
-    for (const key of listKeys) {
-      if (out[key].length > longestLen) {
-        longestLen = out[key].length;
-        longestKey = key;
+  // Trim evenly across detail arrays via O(log N) binary search on uniform cap
+  const origLists = listKeys.map((key) => out[key]);
+  const maxListLen = Math.max(0, ...origLists.map((arr) => arr.length));
+  if (maxListLen > 0) {
+    out.truncated = true;
+    const applyUniformCap = (limit) => {
+      for (let i = 0; i < listKeys.length; i++) {
+        out[listKeys[i]] = origLists[i].slice(0, limit);
+      }
+    };
+    let lo = 0;
+    let hi = maxListLen;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      applyUniformCap(mid);
+      if (measure() <= cap) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
       }
     }
-    if (!longestKey) break;
-    out[longestKey].pop();
-    out.truncated = true;
+    applyUniformCap(lo);
+    if (lo < maxListLen && measure() <= cap) {
+      for (let i = 0; i < listKeys.length; i++) {
+        if (origLists[i].length > lo) {
+          out[listKeys[i]] = origLists[i].slice(0, lo + 1);
+          if (measure() > cap) {
+            out[listKeys[i]] = origLists[i].slice(0, lo);
+          }
+        }
+      }
+    }
   }
 
   if (measure() <= cap) {
@@ -1854,11 +1987,18 @@ function runKbDrift(options = {}) {
   const offline = Boolean(options.offline);
   const preferPureNode = Boolean(options.preferPureNode || options.noRg);
   const maxBytes = options.maxBytes || MAX_JSON_OUTPUT_BYTES;
+  const timeoutMs =
+    Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0
+      ? Math.floor(Number(options.timeoutMs))
+      : DEFAULT_SCAN_TIMEOUT_MS;
+  const deadlineMs = Date.now() + timeoutMs;
 
   const kbResolution = resolveKbFiles({
     root: options.root,
     kbPaths: options.kbPaths,
     env,
+    maxDepth: options.maxDepth,
+    deadlineMs,
   });
   const resolvedRoot = kbResolution.root;
   const storeCfg = readStore(resolvedRoot, env);
@@ -1907,12 +2047,19 @@ function runKbDrift(options = {}) {
     resolvedRoot,
     srcResolution.roots,
     kbResolution.resolvedKbRoots,
-    srcResolution.explicit
+    srcResolution.explicit,
+    { maxDepth: options.maxDepth, deadlineMs }
   );
   if (srcCollection.capped) {
     warnings.push({
       kind: 'source-file-cap-reached',
       detail: `Capped source file scan at ${MAX_SRC_FILES} files`,
+    });
+  }
+  if (srcCollection.timedOut) {
+    warnings.push({
+      kind: 'source-scan-timeout',
+      detail: `Source file discovery reached ${timeoutMs}ms wall-clock deadline`,
     });
   }
 
@@ -1943,11 +2090,29 @@ function runKbDrift(options = {}) {
           kind: 'rg-fallback',
           detail: `rg failed (${rgRes.error}); fell back to pure-Node scanner`,
         });
-        verifyResult = verifyTokensPureNode(allTokens, srcCollection.files, resolvedRoot);
+        verifyResult = verifyTokensPureNode(allTokens, srcCollection.files, resolvedRoot, {
+          deadlineMs,
+          maxTotalBytes: options.maxTotalBytes,
+        });
       }
     } else {
-      verifyResult = verifyTokensPureNode(allTokens, srcCollection.files, resolvedRoot);
+      verifyResult = verifyTokensPureNode(allTokens, srcCollection.files, resolvedRoot, {
+        deadlineMs,
+        maxTotalBytes: options.maxTotalBytes,
+      });
     }
+  }
+  if (verifyResult.timedOut) {
+    warnings.push({
+      kind: 'verify-scan-timeout',
+      detail: `Token verification reached ${timeoutMs}ms wall-clock deadline`,
+    });
+  }
+  if (verifyResult.byteCapReached) {
+    warnings.push({
+      kind: 'source-byte-cap-reached',
+      detail: `Token verification reached total source byte cap`,
+    });
   }
 
   const driftedFlags = [];
