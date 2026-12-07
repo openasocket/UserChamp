@@ -88,25 +88,26 @@ UserChamp/
 │   └── subagent-start.js            # Propagates ruleset, trust step, breaker, compartment, compact digest & memories to workers
 ├── scripts/
 │   ├── antigravity-mode.js          # Reversible Antigravity 1x skills vs 4x agents switcher & fenced ~/.gemini/GEMINI.md sync
-│   ├── build-assets.js              # Pure-Node zero-dependency SVG/PNG/ICO brand generator (Warm Hospitality Light / Night-Shift Dark)
+│   ├── build-assets.js              # Vector SVG generator & orchestrator (delegates portrait PNG/ICO builds to build-assets.py)
+│   ├── build-assets.py              # Portrait-derived PNG/ICO builder (Warm Hospitality Light / Night-Shift Dark logos, badges, seals, icons)
 │   ├── codex-config.js              # Safe Codex config.toml migration via `codex app-server` (no regex TOML corruption)
 │   ├── cursor-sync.js               # Cursor plugin, rules, skills, agents & idempotent ~/.cursor/hooks.json merger
 │   └── install-all.js               # Hermetic 1-command cross-platform 9-harness installer (--harness, --dry-run, shell:false, pruning)
-├── assets/                          # 59 total visual assets on disk (with root favicon.ico): 49 generated + 10 curated PNGs
-│   ├── favicon.ico                  # Mirror of root multi-resolution favicon (generated)
-│   ├── logo{,-dark,-ray,-ray-dark,-rae,-rae-dark}.{svg,png}   # 512x512 (1x matching PNG & SVG; generated)
-│   ├── badge{,-dark,-ray,-ray-dark,-rae,-rae-dark}.{svg,png}  # 520x44 (1x matching PNG & SVG; generated)
-│   ├── seal{,-dark,-ray,-ray-dark,-rae,-rae-dark}.{svg,png}   # 320x320 (1x matching PNG & SVG; generated)
+├── assets/                          # 59 total visual assets on disk (with root favicon.ico): 18 SVGs + 33 portrait-derived PNG/ICO + 8 curated PNGs
+│   ├── favicon.ico                  # Mirror of root multi-resolution favicon (portrait-derived)
+│   ├── logo{,-dark,-ray,-ray-dark,-rae,-rae-dark}.{svg,png}   # 512x512 portrait PNGs & vector SVGs
+│   ├── badge{,-dark,-ray,-ray-dark,-rae,-rae-dark}.{svg,png}  # 936x56 @2x portrait PNGs & 520x44 vector SVGs
+│   ├── seal{,-dark,-ray,-ray-dark,-rae,-rae-dark}.{svg,png}   # 660x316 @2x portrait PNG cards & 320x320 vector SVGs
 │   ├── hero-dual{,-dark}.png        # 1600x760 curated dual character hero banners
 │   ├── ray{,-dark,-sticker}.png     # 1024x1024 curated Rescue Ray portraits & sticker
 │   ├── rae{,-dark,-sticker}.png     # 1024x1024 curated Rescue Rae portraits & sticker
 │   └── icons/
 │       ├── favicon-{16x16,32x32,48x48}.png
 │       ├── apple-touch-icon.png     # 180x180
-│       ├── icon-{192,512,1024}.png  # generated
-│       ├── icon-{ray,rae}-512.png   # 512x512 curated character icons
-│       ├── icon-{ray,rae}-1024.png  # 1024x1024 generated character icons
-│       └── favicon-{ray,rae}.ico    # [16x16, 32x32, 48x48] generated
+│       ├── icon-{192,512,1024}.png  # portrait-derived
+│       ├── icon-{ray,rae}-512.png   # 512x512 portrait-derived character icons
+│       ├── icon-{ray,rae}-1024.png  # 1024x1024 portrait-derived character icons
+│       └── favicon-{ray,rae}.ico    # [16x16, 32x32, 48x48] portrait-derived
 └── test/
     ├── activation.test.js           # Standalone silent standby, one-shot, /userchamp on|off & /crew activation coordinator tests
     ├── antigravity-mode.test.js     # Reversible Antigravity 1x skills vs 4x agents & GEMINI.md fencing tests

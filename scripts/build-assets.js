@@ -14,6 +14,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
+const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const ASSETS_DIR = path.join(ROOT, 'assets');
@@ -741,7 +742,7 @@ ${lifebuoyEmblemSvg(theme, variant.id, 160, 160, 82)}
 }
 
 // ---------------------------------------------------------------------------
-// Orchestrator: Generate All 49 Vendored Brand Assets
+// Orchestrator: Generate 18 Vector SVGs + 33 Portrait-Derived PNG/ICO Assets
 // ---------------------------------------------------------------------------
 
 function writeAsset(filePath, content) {
@@ -749,12 +750,97 @@ function writeAsset(filePath, content) {
   fs.writeFileSync(filePath, content);
 }
 
+const PORTRAIT_DERIVED_PATHS = [
+  'assets/logo.png',
+  'assets/logo-dark.png',
+  'assets/logo-ray.png',
+  'assets/logo-ray-dark.png',
+  'assets/logo-rae.png',
+  'assets/logo-rae-dark.png',
+  'assets/badge.png',
+  'assets/badge-dark.png',
+  'assets/badge-ray.png',
+  'assets/badge-ray-dark.png',
+  'assets/badge-rae.png',
+  'assets/badge-rae-dark.png',
+  'assets/seal.png',
+  'assets/seal-dark.png',
+  'assets/seal-ray.png',
+  'assets/seal-ray-dark.png',
+  'assets/seal-rae.png',
+  'assets/seal-rae-dark.png',
+  'assets/icons/icon-1024.png',
+  'assets/icons/icon-512.png',
+  'assets/icons/icon-192.png',
+  'assets/icons/apple-touch-icon.png',
+  'assets/icons/favicon-48x48.png',
+  'assets/icons/favicon-32x32.png',
+  'assets/icons/favicon-16x16.png',
+  'assets/icons/icon-ray-1024.png',
+  'assets/icons/icon-ray-512.png',
+  'assets/icons/icon-rae-1024.png',
+  'assets/icons/icon-rae-512.png',
+  'favicon.ico',
+  'assets/favicon.ico',
+  'assets/icons/favicon-ray.ico',
+  'assets/icons/favicon-rae.ico',
+];
+
+function findPillowRunner() {
+  const candidates = [];
+  if (process.env.USERCHAMP_PYTHON) {
+    candidates.push([process.env.USERCHAMP_PYTHON, []]);
+  }
+  candidates.push(['python3', []], ['python', []], ['uv', ['run', '--with', 'pillow', 'python3']]);
+
+  for (const [cmd, prefixArgs] of candidates) {
+    const probe = spawnSync(cmd, [...prefixArgs, '-c', 'import PIL'], {
+      stdio: 'ignore',
+      shell: false,
+      timeout: 15000,
+    });
+    if (probe.status === 0) {
+      return { cmd, prefixArgs };
+    }
+  }
+  return null;
+}
+
+function rebuildPortraitRasterAssets() {
+  const pyScript = path.join(__dirname, 'build-assets.py');
+  const hasPortraits =
+    fs.existsSync(path.join(ASSETS_DIR, 'ray.png')) &&
+    fs.existsSync(path.join(ASSETS_DIR, 'rae.png'));
+
+  if (!hasPortraits || !fs.existsSync(pyScript)) {
+    return false;
+  }
+
+  const runner = findPillowRunner();
+  if (!runner) {
+    process.stderr.write(
+      'Notice: Python Pillow not found on PATH; preserved existing Dec 7 portrait-derived PNG/ICO assets.\n' +
+        'Set USERCHAMP_PYTHON=/path/to/python3 (with Pillow) or install Pillow to rebuild portrait PNG/ICO assets.\n'
+    );
+    return true;
+  }
+
+  const res = spawnSync(runner.cmd, [...runner.prefixArgs, pyScript], {
+    stdio: 'inherit',
+    shell: false,
+    timeout: 60000,
+  });
+  if (res.status !== 0) {
+    throw new Error(`scripts/build-assets.py failed with exit code ${res.status}`);
+  }
+  return true;
+}
+
 function buildAllAssets() {
   fs.mkdirSync(ASSETS_DIR, { recursive: true });
   fs.mkdirSync(ICONS_DIR, { recursive: true });
 
   const generated = [];
-  const masterLightBuffers = {};
 
   for (const variant of VARIANTS) {
     for (const themeKey of ['light', 'dark']) {
@@ -762,11 +848,36 @@ function buildAllAssets() {
       const themeSuffix = themeKey === 'dark' ? '-dark' : '';
       const stem = `${variant.suffix}${themeSuffix}`;
 
-      // 1. Logos (SVG + PNG 512x512; keep 1024x1024 light master for icons)
+      // 1. Lightweight Vector Emblem SVGs (logo, badge, seal)
       const logoSvgPath = path.join(ASSETS_DIR, `logo${stem}.svg`);
       writeAsset(logoSvgPath, buildLogoSvg(theme, variant));
       generated.push(logoSvgPath);
 
+      const badgeSvgPath = path.join(ASSETS_DIR, `badge${stem}.svg`);
+      writeAsset(badgeSvgPath, buildBadgeSvg(theme, variant));
+      generated.push(badgeSvgPath);
+
+      const sealSvgPath = path.join(ASSETS_DIR, `seal${stem}.svg`);
+      writeAsset(sealSvgPath, buildSealSvg(theme, variant));
+      generated.push(sealSvgPath);
+    }
+  }
+
+  // 2. Portrait-derived PNG logos, 2x retina badges/seals, app icons & ICO favicons
+  if (rebuildPortraitRasterAssets()) {
+    for (const rel of PORTRAIT_DERIVED_PATHS) {
+      generated.push(path.join(ROOT, rel));
+    }
+    return generated;
+  }
+
+  // Fallback only if curated ray.png/rae.png portraits are absent
+  const masterLightBuffers = {};
+  for (const variant of VARIANTS) {
+    for (const themeKey of ['light', 'dark']) {
+      const theme = THEMES[themeKey];
+      const themeSuffix = themeKey === 'dark' ? '-dark' : '';
+      const stem = `${variant.suffix}${themeSuffix}`;
       const masterSize = themeKey === 'light' ? 1024 : 512;
       const masterBuf = renderLogoPngBuffer(masterSize, theme, variant.id);
       if (themeKey === 'light') {
@@ -777,29 +888,16 @@ function buildAllAssets() {
       writeAsset(logoPngPath, encodePng(512, 512, logo512));
       generated.push(logoPngPath);
 
-      // 2. Badges (SVG + PNG 520x44)
-      const badgeSvgPath = path.join(ASSETS_DIR, `badge${stem}.svg`);
-      writeAsset(badgeSvgPath, buildBadgeSvg(theme, variant));
-      generated.push(badgeSvgPath);
-
-      const badgeRgba = renderBadgePngBuffer(520, 44, theme, variant.id);
       const badgePngPath = path.join(ASSETS_DIR, `badge${stem}.png`);
-      writeAsset(badgePngPath, encodePng(520, 44, badgeRgba));
+      writeAsset(badgePngPath, encodePng(520, 44, renderBadgePngBuffer(520, 44, theme, variant.id)));
       generated.push(badgePngPath);
 
-      // 3. Seals (SVG + PNG 320x320)
-      const sealSvgPath = path.join(ASSETS_DIR, `seal${stem}.svg`);
-      writeAsset(sealSvgPath, buildSealSvg(theme, variant));
-      generated.push(sealSvgPath);
-
-      const sealRgba = renderSealPngBuffer(320, theme, variant.id);
       const sealPngPath = path.join(ASSETS_DIR, `seal${stem}.png`);
-      writeAsset(sealPngPath, encodePng(320, 320, sealRgba));
+      writeAsset(sealPngPath, encodePng(320, 320, renderSealPngBuffer(320, theme, variant.id)));
       generated.push(sealPngPath);
     }
   }
 
-  // 4. Icons & Multi-Resolution Favicons (downsampled from crisp 1024x1024 masters)
   const makeSizedPng = (master1024, dim) => {
     const rgba = dim === 1024 ? master1024 : downsampleRgba(master1024, 1024, 1024, dim, dim);
     return encodePng(dim, dim, rgba);
@@ -817,13 +915,11 @@ function buildAllAssets() {
     { width: 32, height: 32, pngBuffer: fav32 },
     { width: 48, height: 48, pngBuffer: fav48 },
   ]);
-
   const rayIco = encodeIco([
     { width: 16, height: 16, pngBuffer: makeSizedPng(ray1024, 16) },
     { width: 32, height: 32, pngBuffer: makeSizedPng(ray1024, 32) },
     { width: 48, height: 48, pngBuffer: makeSizedPng(ray1024, 48) },
   ]);
-
   const raeIco = encodeIco([
     { width: 16, height: 16, pngBuffer: makeSizedPng(rae1024, 16) },
     { width: 32, height: 32, pngBuffer: makeSizedPng(rae1024, 32) },
