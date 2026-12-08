@@ -61,6 +61,9 @@ const {
 } = require('../hooks/store');
 
 const {
+  resolveEffectiveGraphOwnership,
+} = require('../lib/graph-owner');
+const {
   MAX_JSON_OUTPUT_BYTES,
   buildInstallPlan,
   findExecutable,
@@ -1362,6 +1365,7 @@ function runDoctor(options = {}) {
   });
 
   const fallbackNotes = {
+    'crew-graph': 'bounded pure-Node / rg symbol correlation fallback',
     sqlite3: 'pure-JS Okapi BM25 / token-Jaccard clustering fallback',
     jq: 'native Node JSON parsing fallback',
     rg: 'bounded pure-Node directory scanner fallback',
@@ -1373,6 +1377,7 @@ function runDoctor(options = {}) {
     category: item.category,
     installed: Boolean(item.installed),
     path: item.installedPath || null,
+    managedBy: item.managedBy || null,
     recommendedInstall: item.installed ? null : item.command || item.note || null,
     fallback: fallbackNotes[item.id] || 'deterministic Node fallback',
   }));
@@ -1428,14 +1433,27 @@ function runDoctor(options = {}) {
     probeCrew: options.probeCrew,
   });
 
-  // 4. Read-only workspace signals (`.userchamp.json`, `.ai-audit/`, `rustygraphify-out/graph.json`)
+  // 4. Read-only workspace signals (`.userchamp.json`, `.ai-audit/`, `.crew/graph.json` + ownership)
   const storeCfg = readStore(resolvedRoot, env);
   const vibes = readVibesSafeReadOnly(resolvedRoot).vibesContext;
   let graphPresent = false;
+  let graphPath = null;
+  let graphSource = 'none';
+  let graphOwner = 'userchamp';
+  let graphOwnedByFlashmob = false;
+  let graphRefreshCommand = 'crew-graph build --json --owner userchamp --respect-owner';
   try {
-    const gPath = path.join(resolvedRoot, 'rustygraphify-out', 'graph.json');
-    const st = assertNotSymlinkIfExists(gPath, 'rustygraphify graph');
-    graphPresent = Boolean(st && st.isFile());
+    const ownership = resolveEffectiveGraphOwnership({
+      cwd: resolvedRoot,
+      env,
+      crewConfigDir: options.crewConfigDir,
+    });
+    graphPresent = Boolean(ownership.repoGraph && ownership.repoGraph.present);
+    graphPath = graphPresent ? ownership.repoGraph.path : null;
+    graphSource = ownership.repoGraph ? ownership.repoGraph.source : 'none';
+    graphOwner = ownership.effectiveOwner;
+    graphOwnedByFlashmob = Boolean(ownership.ownedByFlashmob);
+    graphRefreshCommand = ownership.recommendedRefreshCommand;
   } catch {
     graphPresent = false;
   }
@@ -1466,7 +1484,12 @@ function runDoctor(options = {}) {
       outboundTrustStep: (storeCfg && storeCfg.outboundTrustStep) || DEFAULT_OUTBOUND_TRUST_STEP,
       complianceCompartment: (storeCfg && storeCfg.complianceCompartment) || 'commercial',
       vibesAuditPresent: vibes.present,
-      rustygraphifyGraphPresent: graphPresent,
+      graphPresent,
+      graphPath,
+      graphSource,
+      graphOwner,
+      graphOwnedByFlashmob,
+      graphRefreshCommand,
     },
     subcommands: [...VALID_SUBCOMMANDS],
     fullReportPath: null,
@@ -1718,7 +1741,7 @@ function formatSubcommandHelp(subcommand) {
       '  --src <csv>           Comma-separated repo-relative source roots to search',
       '  --enclave             Enforce offline-only enclave dataset posture',
       '  --no-rg               Force pure-Node bounded scanner fallback instead of rg',
-      '  --no-graph            Skip read-only rustygraphify-out/graph.json lookup',
+      '  --no-graph            Skip read-only code-graph lookup (.crew/graph.json / legacy fallbacks)',
       '  --no-git              Skip read-only git log correlation',
       '  --root <dir>          Repository root directory (default: cwd)',
       '  --out <path>          Write full scrubbed repro dossier JSON to <path>',
@@ -1749,8 +1772,8 @@ function formatSubcommandHelp(subcommand) {
     return [
       'Usage: node engine/support-engine.js doctor [options]',
       '',
-      'Reports local CLI readiness (sqlite3, jq, rg, lychee), $CREW_CONFIG_DIR/datasets/ status,',
-      'and Crew / Foundry availability.',
+      'Reports local CLI readiness (crew-graph, sqlite3, jq, rg, lychee), $CREW_CONFIG_DIR/datasets/ status,',
+      'graph ownership handoff, and Crew / Foundry availability.',
       '',
       'Options:',
       '  --enclave             Evaluate dataset readiness under enclave posture',
@@ -1793,7 +1816,7 @@ function formatDoctorHuman(result) {
   ];
   for (const t of result.tools.items || []) {
     lines.push(
-      `    - ${t.id.padEnd(8)} [${t.installed ? 'installed' : 'missing  '}] ${t.installed ? t.path : `fallback: ${t.fallback}`}`
+      `    - ${t.id.padEnd(15)} [${t.installed ? 'installed' : 'missing  '}] ${t.installed ? t.path : `fallback: ${t.fallback}`}`
     );
   }
   const ds = result.datasets || {};
@@ -1806,7 +1829,7 @@ function formatDoctorHuman(result) {
   );
   const ws = result.workspace || {};
   lines.push(
-    `  Workspace: store=${ws.storePresent} trust=${ws.outboundTrustStep} compartment=${ws.complianceCompartment} vibes=${ws.vibesAuditPresent} graph=${ws.rustygraphifyGraphPresent}`
+    `  Workspace: store=${ws.storePresent} trust=${ws.outboundTrustStep} compartment=${ws.complianceCompartment} vibes=${ws.vibesAuditPresent} graph=${ws.graphPresent} (${ws.graphSource || 'none'}, owner=${ws.graphOwner || 'userchamp'})`
   );
   return lines.join('\n');
 }

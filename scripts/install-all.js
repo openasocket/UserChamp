@@ -1812,7 +1812,7 @@ function formatHelpText() {
     '                                    Configure SlopTimize (`st`) token-savings policy (default: CREW_SLOPTIMIZE_MODE or auto)',
     '  --no-sloptimize                   Disable SlopTimize (`st`) token savings (alias for --sloptimize=disabled)',
     '  --graph-nav[=auto|enabled|disabled]',
-    '                                    Configure RustyGraphify graph-navigation policy (default: CREW_GRAPH_NAVIGATION_MODE or auto)',
+    '                                    Configure crew-graph code-graph navigation policy (default: CREW_GRAPH_NAVIGATION_MODE or auto)',
     '  --no-graph-nav                    Disable graph navigation (alias for --graph-nav=disabled)',
     '  --antigravity-mode=<skills|agents>',
     '                                    Set Antigravity mode: skills (1x default, moves agents/ to agents.disabled/) or agents (4x custom agents)',

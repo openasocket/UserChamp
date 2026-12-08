@@ -71,13 +71,14 @@ UserChamp/
 │       ├── SKILL.md                 # Unified $CREW_CONFIG_DIR 3-Tier Memory inspector (inspect|pin|edit|forget|reset)
 │       └── agents/openai.yaml       # Codex policy (allow_implicit_invocation: false)
 ├── lib/
-│   └── fs-safe.js                   # Shared fail-closed filesystem, symlink-safe copy/write & atomic persistence helpers
+│   ├── fs-safe.js                   # Shared fail-closed filesystem, symlink-safe copy/write & atomic persistence helpers
+│   └── graph-owner.js               # Standalone `crew-graph` discovery, release asset resolver & Option A `crew-flashmob` ownership handoff
 ├── hooks/
 │   ├── claude-hooks.json            # SessionStart, SubagentStart, UserPromptSubmit, PreToolUse (no hooks/hooks.json)
 │   ├── cursor-hooks.json            # Cursor hook declarations routed via hooks/cursor-adapter.js
 │   ├── cursor-adapter.js            # Cursor JSON stdin/stdout bridge into session-start, subagent-start, prompt & guard hooks
 │   ├── activation.js                # Standalone silent standby, one-shot, explicit enable & /crew activation coordinator
-│   ├── tooling.js                   # SlopTimize (`st`) & RustyGraphify policy (persisted in userchamp/config.json; registry.json read fallback)
+│   ├── tooling.js                   # SlopTimize (`st`) & `crew-graph` policy (persisted in userchamp/config.json; registry.json read fallback)
 │   ├── lib.js                       # Levels, personas (ray|rae), $CREW_CONFIG_DIR paths, session state, guard stats, rules loader
 │   ├── ensemble.js                  # Exact 13-persona CREW_PIPELINE_ORDER, §4.5 dynamic registry, leader election & footer adaptation
 │   ├── store.js                     # .userchamp.json store, trust boundary, Luhn PCI/CUI/PHI scanner, 3 wire envelopes, <4096B inbox
@@ -112,7 +113,7 @@ UserChamp/
     ├── activation.test.js           # Standalone silent standby, one-shot, /userchamp on|off & /crew activation coordinator tests
     ├── antigravity-mode.test.js     # Reversible Antigravity 1x skills vs 4x agents & GEMINI.md fencing tests
     ├── cursor.test.js               # Cursor manifest, rule, adapter & hooks.json idempotent merge tests
-    ├── graph-navigation.test.js     # SlopTimize & RustyGraphify tooling policy and runtime hint tests
+    ├── graph-navigation.test.js     # SlopTimize & `crew-graph` tooling policy, Option A ownership handoff, and runtime hint tests
     ├── hardening-hooks.test.js      # Hardening regression suite for hooks & trust-boundary filesystem safety
     ├── hardening-installer.test.js  # Hardening regression suite for lib/fs-safe.js & installer symlink/atomic guards
     ├── hooks.test.js                # Ensemble, store, trust boundary, wire envelopes, guard, prompt, hooks & install-all tests

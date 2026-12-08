@@ -10,6 +10,7 @@ const { spawnSync } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '..');
 const installer = require('../scripts/install-all');
 const tooling = require('../hooks/tooling');
+const graphOwner = require('../lib/graph-owner');
 const sessionStart = require('../hooks/session-start');
 const subagentStart = require('../hooks/subagent-start');
 
@@ -134,8 +135,10 @@ test('Standalone instructions enforce validate-environment-first lazy-load contr
     'sloptimize.md',
     '$CREW_SLOPTIMIZE_PROMPT',
     'executiveModel.sloptimizePromptPath',
-    'command -v st rustygraphify',
-    'test -f rustygraphify-out/graph.json',
+    'command -v crew-graph st',
+    'test -f .crew/graph.json',
+    '--owner userchamp --respect-owner',
+    'crew-flashmob graph refresh',
     'st graph stats',
     'graph-navigation.md',
     '$CREW_GRAPH_NAVIGATION_PROMPT',
@@ -164,8 +167,10 @@ test('Standalone instructions enforce validate-environment-first lazy-load contr
     '$CREW_SLOPTIMIZE_PROMPT',
     'executiveModel.sloptimizePromptPath',
     'CREW_GRAPH_NAVIGATION_MODE=disabled',
-    'command -v st rustygraphify',
-    'test -f rustygraphify-out/graph.json',
+    'command -v crew-graph st',
+    'test -f .crew/graph.json',
+    '--owner userchamp --respect-owner',
+    'crew-flashmob graph refresh',
     'st graph stats',
     '$CREW_GRAPH_NAVIGATION_PROMPT',
     'executiveModel.graphNavigationPromptPath',
@@ -380,9 +385,9 @@ test('Environment-validated lazy-load for SlopTimize & Graph Navigation and clea
   assert.equal(enabledNoBin.sloptimize.usePrefix, false);
   assert.equal(enabledNoBin.sloptimize.reason, 'st_binary_not_found');
 
-  // 2. Install fake st + rustygraphify on PATH (without local repo graph yet)
+  // 2. Install fake st + crew-graph on PATH (without local repo graph yet)
   createFakeExecutable(binDir, 'st');
-  createFakeExecutable(binDir, 'rustygraphify');
+  createFakeExecutable(binDir, 'crew-graph');
   const withBinEnv = { ...baseEnv, PATH: binDir };
 
   const stReadyNoGraph = tooling.evaluateToolingState({ cwd: repoDir, env: withBinEnv });
@@ -405,15 +410,67 @@ test('Environment-validated lazy-load for SlopTimize & Graph Navigation and clea
   assert.equal(lazyGraphNoArtifact.reason, 'repo_graph_not_active');
   assert.equal(lazyGraphNoArtifact.content, null);
 
-  // 3. Add local rustygraphify-out/graph.json -> graph navigation becomes active & lazy-loads
-  const graphDir = path.join(repoDir, 'rustygraphify-out');
-  fs.mkdirSync(graphDir, { recursive: true });
-  fs.writeFileSync(path.join(graphDir, 'graph.json'), '{"nodes":[],"edges":[]}\n', 'utf8');
+  // 3. Add local .crew/graph.json -> graph navigation becomes active & lazy-loads (solo mode)
+  const crewGraphDir = path.join(repoDir, '.crew');
+  fs.mkdirSync(crewGraphDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(crewGraphDir, 'graph.json'),
+    '{"schema":"crew.code-graph.v1","owner":"userchamp","nodes":[],"edges":[]}\n',
+    'utf8'
+  );
 
   const bothActive = tooling.evaluateToolingState({ cwd: repoDir, env: withBinEnv });
   assert.equal(bothActive.sloptimize.active, true);
   assert.equal(bothActive.graphNavigation.active, true);
+  assert.equal(bothActive.graphNavigation.ownedByFlashmob, false);
+  assert.equal(bothActive.graphNavigation.graphOwner, 'userchamp');
+  assert.ok(bothActive.graphNavigation.crewGraphBinary);
   assert.equal(bothActive.graphNavigation.promptPath, graphPrompt);
+
+  // 3b. Solo build invokes crew-graph with --owner userchamp --respect-owner
+  const soloSpawnCalls = [];
+  const soloBuild = graphOwner.runSoloGraphBuild({
+    cwd: repoDir,
+    env: withBinEnv,
+    spawnFn: (bin, args, opts) => {
+      soloSpawnCalls.push({ bin, args, opts });
+      return { status: 0, stdout: JSON.stringify({ nodeCount: 3, edgeCount: 2 }), stderr: '' };
+    },
+  });
+  assert.equal(soloBuild.ok, true);
+  assert.equal(soloBuild.deferred, false);
+  assert.equal(soloSpawnCalls.length, 1);
+  assert.equal(soloSpawnCalls[0].opts.shell, false);
+  assert.deepEqual(soloSpawnCalls[0].args.slice(0, 5), ['build', '--json', '--owner', 'userchamp', '--respect-owner']);
+
+  // 3c. CrewFlashMob ownership takeover via $CREW_CONFIG_DIR/graph-owner.json defers writes cleanly
+  fs.writeFileSync(
+    path.join(env.CREW_CONFIG_DIR, 'graph-owner.json'),
+    JSON.stringify({ schemaVersion: 1, owner: 'crew-flashmob', binary: 'crew-graph', storePath: '.crew/graph.json' }) + '\n',
+    'utf8'
+  );
+  const flashmobState = tooling.evaluateToolingState({ cwd: repoDir, env: withBinEnv });
+  assert.equal(flashmobState.graphNavigation.active, true);
+  assert.equal(flashmobState.graphNavigation.ownedByFlashmob, true);
+  assert.equal(flashmobState.graphNavigation.graphOwner, 'crew-flashmob');
+  assert.equal(flashmobState.graphNavigation.recommendedRefreshCommand, 'crew-flashmob graph refresh');
+  assert.match(tooling.formatToolingRuntimeHint(flashmobState), /crew-flashmob graph refresh/);
+
+  let spawnCalledUnderFlashmob = false;
+  const deferredBuild = graphOwner.runSoloGraphBuild({
+    cwd: repoDir,
+    env: withBinEnv,
+    spawnFn: () => {
+      spawnCalledUnderFlashmob = true;
+      return { status: 0, stdout: '{}', stderr: '' };
+    },
+  });
+  assert.equal(deferredBuild.ok, true);
+  assert.equal(deferredBuild.deferred, true);
+  assert.equal(deferredBuild.owner, 'crew-flashmob');
+  assert.equal(deferredBuild.recommendedCommand, 'crew-flashmob graph refresh');
+  assert.equal(spawnCalledUnderFlashmob, false, 'Must never invoke crew-graph build when crew-flashmob owns graph');
+  fs.rmSync(path.join(env.CREW_CONFIG_DIR, 'graph-owner.json'));
 
   const lazyGraph = tooling.lazyLoadToolingPrompt('graph-navigation', {
     cwd: repoDir,
@@ -546,14 +603,16 @@ test('Zero eager full-guide prompt bloat and zero hardcoded local filesystem pat
     }
   }
 
-  // Zero hardcoded local filesystem paths across all tracked + new product/doc/hook/script/test files
+  // Zero hardcoded local filesystem paths and zero private rustygraphify repo URLs across committed files
   const localPathRe = new RegExp(
     '(?:\\/(?:Use' + 'rs|ho' + 'me)\\/|[A-Za-z]:\\\\Use' + 'rs\\\\)',
     'i'
   );
+  const privateGraphUrlRe = new RegExp('opena' + 'socket/rusty' + 'graphify', 'i');
   const filesToScan = [
     ...new Set([
       ...listTrackedFiles(),
+      'lib/graph-owner.js',
       'hooks/tooling.js',
       'scripts/codex-config.js',
       'test/graph-navigation.test.js',
@@ -566,16 +625,25 @@ test('Zero eager full-guide prompt bloat and zero hardcoded local filesystem pat
     const content = fs.readFileSync(full, 'utf8');
     const match = localPathRe.exec(content);
     assert.equal(match, null, `Hardcoded local path "${match && match[0]}" found in ${rel}`);
+    const privMatch = privateGraphUrlRe.exec(content);
+    assert.equal(privMatch, null, `Private rustygraphify repo URL found in ${rel}`);
   }
 });
 
-test('.gitignore protects /rustygraphify-out/ (and .sloptimize/)', () => {
+test('.gitignore protects /.crew/graph.json, /.propellerhead-graph/, /rustygraphify-out/, and .sloptimize/', () => {
   const gitignore = readText('.gitignore');
   const lines = gitignore.split(/\r?\n/).map((l) => l.trim());
+  assert.equal(lines.includes('/.crew/graph.json'), true, '.gitignore must include /.crew/graph.json');
+  assert.equal(lines.includes('/.propellerhead-graph/'), true, '.gitignore must include /.propellerhead-graph/');
   assert.equal(lines.includes('/rustygraphify-out/'), true, '.gitignore must include /rustygraphify-out/');
   assert.equal(lines.includes('.sloptimize/'), true, '.gitignore must include .sloptimize/');
 
-  for (const samplePath of ['rustygraphify-out/graph.json', '.sloptimize/cache.db']) {
+  for (const samplePath of [
+    '.crew/graph.json',
+    '.propellerhead-graph/graph.json',
+    'rustygraphify-out/graph.json',
+    '.sloptimize/cache.db',
+  ]) {
     const check = spawnSync('git', ['check-ignore', '--no-index', samplePath], {
       cwd: ROOT,
       encoding: 'utf8',

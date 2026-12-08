@@ -175,7 +175,7 @@ On Antigravity CLI `>= 1.5.17`, custom plugin agents can trigger a 4× quota mul
 
 ### Optional Tooling Flags (SlopTimize &amp; Graph Navigation)
 
-Configure tri-state (`auto|enabled|disabled`) integration for SlopTimize (`st`) and RustyGraphify graph navigation (`hooks/tooling.js`):
+Configure tri-state (`auto|enabled|disabled`) integration for SlopTimize (`st`) and `crew-graph` code-graph navigation (`hooks/tooling.js` + `lib/graph-owner.js`):
 
 ```bash
 node scripts/install-all.js --sloptimize=auto --graph-nav=auto
@@ -275,7 +275,7 @@ npm pack --dry-run       # verifies tight package.json "files" allowlist
 | [`test/activation.test.js`](test/activation.test.js) | Standalone silent standby (0 bytes), one-shot `/userchamp <prompt>`, `/userchamp on\|off`, `/crew on\|off`, lazy hydration, and utility/sibling subagent gating. |
 | [`test/antigravity-mode.test.js`](test/antigravity-mode.test.js) | Reversible Antigravity 1× `skills` vs 4× `agents` switching, `plugin.json` &amp; `.cursor-plugin/plugin.json` manifest sync, and fenced `~/.gemini/GEMINI.md` updates. |
 | [`test/cursor.test.js`](test/cursor.test.js) | Cursor manifest, lazy `rules/userchamp.mdc` (`alwaysApply: false`), `hooks/cursor-adapter.js`, and idempotent `~/.cursor/hooks.json` merging. |
-| [`test/graph-navigation.test.js`](test/graph-navigation.test.js) | Tri-state SlopTimize (`st`) and RustyGraphify graph-navigation policy, `config.json` persistence, `$CREW_CONFIG_DIR/registry.json` fallback, and runtime hints. |
+| [`test/graph-navigation.test.js`](test/graph-navigation.test.js) | Tri-state SlopTimize (`st`) and `crew-graph` navigation policy, Option A `crew-flashmob` ownership handoff, `config.json` persistence, `$CREW_CONFIG_DIR/registry.json` fallback, and runtime hints. |
 | [`test/hardening-hooks.test.js`](test/hardening-hooks.test.js) | Fail-closed symlink, `O_NOFOLLOW`, bounded reads, atomic writes, and hook trust-boundary filesystem hardening. |
 | [`test/hardening-installer.test.js`](test/hardening-installer.test.js) | `lib/fs-safe.js` anti-hijack symlink checks, unpredictable atomic temp files, executable-bit checks, and truthful failure reporting. |
 | [`test/hooks.test.js`](test/hooks.test.js) | 13-persona ensemble leader election, §4.5 dynamic registry, external-human shield, wire envelopes, trust ladder + Crisis Breaker, `guard.js` (`RT-GATE-01`, `EL-01`, `EL-04`), `prompt.js`, and `install-all.js` pruning. |

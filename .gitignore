@@ -5,6 +5,8 @@ coverage/
 .env
 .env.*
 .sloptimize/
+/.crew/graph.json
+/.propellerhead-graph/
 /rustygraphify-out/
 .worktrees/
 worktrees/

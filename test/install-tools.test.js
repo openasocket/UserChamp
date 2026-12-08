@@ -95,11 +95,11 @@ test('1. --check --json and --dry-run --json across darwin, linux (--no-sudo and
 
     const parsed = JSON.parse(out);
     assert.equal(parsed.dryRun, true, `Expected dryRun: true for ${args.join(' ')}`);
-    assert.equal(parsed.summary.total, 4);
+    assert.equal(parsed.summary.total, 5);
     assert.equal(parsed.summary.installed, 0, 'Dry-run/check must never install anything');
     assert.equal(parsed.summary.failed, 0);
     assert.equal(Array.isArray(parsed.results), true);
-    assert.equal(parsed.results.length, 4);
+    assert.equal(parsed.results.length, 5);
   }
 
   assert.equal(fs.existsSync(markerFile), false, 'Canary package manager binary must NEVER be executed in --check/--dry-run');
@@ -111,11 +111,11 @@ test('1. --check --json and --dry-run --json across darwin, linux (--no-sudo and
 
   const platformCases = [
     {
-      name: 'darwin brew',
+      name: 'darwin brew + release',
       platform: 'darwin',
       noSudo: false,
-      managers: { brew: '/opt/homebrew/bin/brew' },
-      expectWouldInstall: 4,
+      managers: { brew: '/opt/homebrew/bin/brew', release: process.execPath },
+      expectWouldInstall: 5,
       expectManual: 0,
     },
     {
@@ -124,24 +124,24 @@ test('1. --check --json and --dry-run --json across darwin, linux (--no-sudo and
       noSudo: false,
       isRoot: false,
       managers: { apt: '/usr/bin/apt-get', sudo: '/usr/bin/sudo', cargo: '/usr/local/bin/cargo' },
-      expectWouldInstall: 4,
+      expectWouldInstall: 5,
       expectManual: 0,
     },
     {
-      name: 'linux --no-sudo (skips apt, keeps cargo for rg/lychee)',
+      name: 'linux --no-sudo (skips apt, keeps cargo for crew-graph/rg/lychee)',
       platform: 'linux',
       noSudo: true,
       isRoot: false,
       managers: { apt: '/usr/bin/apt-get', sudo: '/usr/bin/sudo', cargo: '/usr/local/bin/cargo' },
-      expectWouldInstall: 2,
+      expectWouldInstall: 3,
       expectManual: 2,
     },
     {
-      name: 'win32 winget',
+      name: 'win32 winget + release',
       platform: 'win32',
       noSudo: false,
-      managers: { winget: 'C:\\Windows\\System32\\winget.exe' },
-      expectWouldInstall: 4,
+      managers: { winget: 'C:\\Windows\\System32\\winget.exe', release: process.execPath },
+      expectWouldInstall: 5,
       expectManual: 0,
     },
   ];
@@ -328,11 +328,12 @@ test('4. Unknown --category, --tools, --platform, or CLI flags fail closed with 
   }
 
   // Unit checks for selectTargetTools and valid filtering.
+  assert.deepEqual(installer.selectTargetTools({ categories: ['graph'] }), ['crew-graph']);
   assert.deepEqual(installer.selectTargetTools({ categories: ['indexing'] }), ['sqlite3']);
   assert.deepEqual(installer.selectTargetTools({ categories: ['data'] }), ['jq']);
   assert.deepEqual(installer.selectTargetTools({ categories: ['search'] }), ['rg']);
   assert.deepEqual(installer.selectTargetTools({ categories: ['kb-links'] }), ['lychee']);
-  assert.deepEqual(installer.selectTargetTools({ categories: ['all'] }), ['sqlite3', 'jq', 'rg', 'lychee']);
+  assert.deepEqual(installer.selectTargetTools({ categories: ['all'] }), ['crew-graph', 'sqlite3', 'jq', 'rg', 'lychee']);
   assert.deepEqual(installer.selectTargetTools({ tools: ['rg', 'jq', 'rg'] }), ['rg', 'jq']);
   assert.throws(() => installer.selectTargetTools({ categories: ['invalid'] }), /Unknown category/);
   assert.throws(() => installer.selectTargetTools({ tools: ['curl'] }), /Unknown tool ID/);
@@ -351,12 +352,12 @@ test('5. Mocked spawnFn verifies exact argv arrays, scrubbed env, shell: false, 
     GIT_SSH_COMMAND: 'evil',
   };
 
-  // 5a. macOS (darwin) with brew
+  // 5a. macOS (darwin) with brew + cargo (cargo fallback for crew-graph)
   {
     const calls = [];
     const plan = installer.buildInstallPlan({
       platform: 'darwin',
-      managers: { brew: '/opt/homebrew/bin/brew' },
+      managers: { brew: '/opt/homebrew/bin/brew', cargo: '/usr/local/bin/cargo' },
       skipDetectInstalled: true,
       includeDefaultDirs: false,
       env: poisonedEnv,
@@ -370,12 +371,13 @@ test('5. Mocked spawnFn verifies exact argv arrays, scrubbed env, shell: false, 
       },
     });
 
-    assert.equal(report.summary.installed, 4);
+    assert.equal(report.summary.installed, 5);
     assert.equal(report.summary.failed, 0);
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, 5);
     assert.deepEqual(
       calls.map((c) => [c.binary, c.args]),
       [
+        ['/usr/local/bin/cargo', ['install', '--git', 'https://github.com/openasocket/crew-graph.git', '--locked', 'crew-graph']],
         ['/opt/homebrew/bin/brew', ['install', 'sqlite']],
         ['/opt/homebrew/bin/brew', ['install', 'jq']],
         ['/opt/homebrew/bin/brew', ['install', 'ripgrep']],
@@ -413,10 +415,11 @@ test('5. Mocked spawnFn verifies exact argv arrays, scrubbed env, shell: false, 
       },
     });
 
-    assert.equal(report.summary.installed, 4);
+    assert.equal(report.summary.installed, 5);
     assert.deepEqual(
       calls.map((c) => [c.binary, c.args]),
       [
+        ['/usr/local/bin/cargo', ['install', '--git', 'https://github.com/openasocket/crew-graph.git', '--locked', 'crew-graph']],
         ['/usr/bin/sudo', ['/usr/bin/apt-get', 'install', '-y', 'sqlite3']],
         ['/usr/bin/sudo', ['/usr/bin/apt-get', 'install', '-y', 'jq']],
         ['/usr/bin/sudo', ['/usr/bin/apt-get', 'install', '-y', 'ripgrep']],
@@ -449,11 +452,12 @@ test('5. Mocked spawnFn verifies exact argv arrays, scrubbed env, shell: false, 
       },
     });
 
-    assert.equal(report.summary.installed, 2);
+    assert.equal(report.summary.installed, 3);
     assert.equal(report.summary.manualRequired, 2);
     assert.deepEqual(
       calls.map((c) => [c.binary, c.args]),
       [
+        ['/usr/local/bin/cargo', ['install', '--git', 'https://github.com/openasocket/crew-graph.git', '--locked', 'crew-graph']],
         ['/usr/local/bin/cargo', ['install', 'ripgrep']],
         ['/usr/local/bin/cargo', ['install', 'lychee']],
       ]
@@ -510,7 +514,7 @@ test('5. Mocked spawnFn verifies exact argv arrays, scrubbed env, shell: false, 
     const calls = [];
     const plan = installer.buildInstallPlan({
       platform: 'darwin',
-      managers: { brew: '/opt/homebrew/bin/brew' },
+      managers: { brew: '/opt/homebrew/bin/brew', cargo: '/usr/local/bin/cargo' },
       skipDetectInstalled: true,
       includeDefaultDirs: false,
       env: poisonedEnv,
@@ -531,5 +535,138 @@ test('5. Mocked spawnFn verifies exact argv arrays, scrubbed env, shell: false, 
     assert.equal(report.results[0].status, 'failed');
     assert.equal(report.results[0].exitCode, 1);
     assert.equal(calls[0].opts.shell, false);
+  }
+});
+
+test('6. Option A crew-graph: prefers SHA-256 prebuilt release binary, falls back to cargo, defers when crew-flashmob owns graph-owner.json, and fails closed on symlinks', async (t) => {
+  const { tmpRoot, crewDir, env } = makeSandbox(t, 'userchamp-crew-graph-optA-');
+
+  // 6a. Prebuilt release binary is preferred over cargo when release manager is present
+  const releasePlan = installer.resolveInstallCommand('crew-graph', {
+    platform: 'darwin',
+    arch: 'arm64',
+    managers: { release: process.execPath, cargo: '/usr/local/bin/cargo' },
+  });
+  assert.equal(releasePlan.manager, 'release');
+  assert.equal(releasePlan.releaseAsset.asset, 'crew-graph-aarch64-apple-darwin.tar.gz');
+  assert.equal(
+    releasePlan.releaseAsset.url,
+    'https://github.com/openasocket/crew-graph/releases/latest/download/crew-graph-aarch64-apple-darwin.tar.gz'
+  );
+  assert.equal(
+    releasePlan.releaseAsset.checksumsUrl,
+    'https://github.com/openasocket/crew-graph/releases/latest/download/SHA256SUMS.txt'
+  );
+
+  // 6b. Unsupported arch falls back cleanly to public openasocket/crew-graph cargo install
+  const cargoFallback = installer.resolveInstallCommand('crew-graph', {
+    platform: 'win32',
+    arch: 'arm64',
+    managers: { release: process.execPath, cargo: 'C:\\cargo\\bin\\cargo.exe' },
+  });
+  assert.equal(cargoFallback.manager, 'cargo');
+  assert.deepEqual(cargoFallback.args, [
+    'install',
+    '--git',
+    'https://github.com/openasocket/crew-graph.git',
+    '--locked',
+    'crew-graph',
+  ]);
+
+  // 6c. SHA-256 checksum parser and verifier accept exact match and reject tampered bytes
+  const payload = Buffer.from('synthetic-crew-graph-archive-bytes');
+  const crypto = require('node:crypto');
+  const validSha = crypto.createHash('sha256').update(payload).digest('hex');
+  const sums = installer.parseSha256Sums(`${validSha}  crew-graph-aarch64-apple-darwin.tar.gz\n`);
+  assert.equal(sums.get('crew-graph-aarch64-apple-darwin.tar.gz'), validSha);
+  assert.equal(installer.verifySha256Checksum(payload, validSha), true);
+  assert.equal(installer.verifySha256Checksum(Buffer.from('tampered'), validSha), false);
+
+  // 6d. installCrewGraphRelease fails closed on tampered SHA-256 before extraction
+  await assert.rejects(
+    () =>
+      installer.installCrewGraphRelease({
+        platform: 'darwin',
+        arch: 'arm64',
+        env,
+        downloadFn: async (url) => {
+          if (url.endsWith('SHA256SUMS.txt')) {
+            return Buffer.from(`${'0'.repeat(64)}  crew-graph-aarch64-apple-darwin.tar.gz\n`);
+          }
+          return payload;
+        },
+      }),
+    /SHA-256 verification failed/
+  );
+
+  // 6e. CrewFlashMob ownership handoff: when $CREW_CONFIG_DIR/graph-owner.json has owner === "crew-flashmob",
+  // default plan defers crew-graph cleanly (zero installs/fights), while explicit --tools crew-graph works solo.
+  fs.writeFileSync(
+    path.join(crewDir, 'graph-owner.json'),
+    JSON.stringify({ schemaVersion: 1, owner: 'crew-flashmob', binary: 'crew-graph', storePath: '.crew/graph.json' }) + '\n',
+    'utf8'
+  );
+
+  const calls = [];
+  const deferredPlan = installer.buildInstallPlan({
+    platform: 'darwin',
+    arch: 'arm64',
+    managers: { release: process.execPath, brew: '/opt/homebrew/bin/brew' },
+    skipDetectInstalled: true,
+    includeDefaultDirs: false,
+    env,
+  });
+  assert.equal(deferredPlan.graphOwner.ownedByFlashmob, true);
+  assert.equal(deferredPlan.delegatedToOwner, 1);
+  const cgItem = deferredPlan.items.find((i) => i.id === 'crew-graph');
+  assert.equal(cgItem.action, 'managed-by-owner');
+  assert.equal(cgItem.managedBy, 'crew-flashmob');
+
+  const deferredReport = installer.executeInstallPlan(deferredPlan, {
+    dryRun: false,
+    env,
+    spawnFn: (binary, args, opts) => {
+      calls.push({ binary, args, opts });
+      return { status: 0, stdout: 'ok', stderr: '' };
+    },
+  });
+  assert.equal(deferredReport.summary.delegatedToOwner, 1);
+  assert.equal(deferredReport.summary.failed, 0);
+  assert.equal(calls.length, 4, 'Must not spawn crew-graph install when owned by crew-flashmob');
+  assert.equal(
+    deferredReport.results.find((r) => r.id === 'crew-graph').status,
+    'delegated-to-owner'
+  );
+
+  // Explicit --tools crew-graph still plans solo install when requested directly
+  const explicitSolo = installer.buildInstallPlan({
+    platform: 'darwin',
+    arch: 'arm64',
+    tools: ['crew-graph'],
+    managers: { release: process.execPath },
+    skipDetectInstalled: true,
+    includeDefaultDirs: false,
+    env,
+  });
+  assert.equal(explicitSolo.items[0].action, 'install');
+  assert.equal(explicitSolo.items[0].manager, 'release');
+
+  // 6f. Symlinked graph-owner.json fails closed
+  if (process.platform !== 'win32') {
+    const outside = path.join(tmpRoot, 'outside-owner.json');
+    fs.writeFileSync(outside, '{"owner":"crew-flashmob"}\n', 'utf8');
+    fs.rmSync(path.join(crewDir, 'graph-owner.json'));
+    fs.symlinkSync(outside, path.join(crewDir, 'graph-owner.json'));
+    assert.throws(
+      () =>
+        installer.buildInstallPlan({
+          platform: 'darwin',
+          managers: { release: process.execPath },
+          skipDetectInstalled: true,
+          includeDefaultDirs: false,
+          env,
+        }),
+      /symlink/i
+    );
   }
 });

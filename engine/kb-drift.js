@@ -93,6 +93,7 @@ const DEFAULT_EXCLUDED_DIRS = Object.freeze(new Set([
   '.maestro',
   '.ai-audit',
   '.sloptimize',
+  '.propellerhead-graph',
   'rustygraphify-out',
   'coverage',
   '.worktrees',

@@ -1,12 +1,22 @@
 'use strict';
 // Configurable tri-state tooling policy (auto | enabled | disabled) for SlopTimize (`st`)
-// shell token savings and RustyGraphify codebase graph navigation in UserChamp standalone
-// and Crew-managed sessions.
+// shell token savings and `crew-graph` codebase graph navigation (with read-only legacy
+// fallback to `.propellerhead-graph/graph.json` and `rustygraphify-out/graph.json` plus
+// CrewFlashMob ownership deferral via `$CREW_CONFIG_DIR/graph-owner.json`) in UserChamp
+// standalone and Crew-managed sessions.
 // Zero external dependencies, Node >=18, no hardcoded local filesystem paths.
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { configBase, crewConfigDir, writeAtomic, readRegularFileBounded } = require('./lib');
+const {
+  CODE_GRAPH_CANDIDATES,
+  FLASHMOB_OWNER,
+  PERSONA_OWNER_SLUG,
+  findCrewGraphBinary,
+  readGraphOwner,
+  resolveEffectiveGraphOwnership,
+} = require('../lib/graph-owner');
 
 const VALID_TOOLING_MODES = new Set(['auto', 'enabled', 'disabled']);
 const MAX_PROMPT_BYTES = 64 * 1024;
@@ -289,17 +299,21 @@ function findExecutableOnPath(binaryName, env = process.env) {
 
 function hasVerifiedLocalGraph(cwd) {
   if (!cwd || typeof cwd !== 'string') return null;
-  const outDir = path.join(cwd, 'rustygraphify-out');
-  const graphFile = path.join(outDir, 'graph.json');
-  try {
-    const dirStat = fs.lstatSync(outDir);
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
-    const fileStat = fs.lstatSync(graphFile);
-    if (fileStat.isSymbolicLink() || !fileStat.isFile()) return null;
-    return graphFile;
-  } catch {
-    return null;
+  for (const cand of CODE_GRAPH_CANDIDATES) {
+    const parts = cand.rel.split('/');
+    const outDir = path.join(cwd, parts[0]);
+    const graphFile = path.join(cwd, ...parts);
+    try {
+      const dirStat = fs.lstatSync(outDir);
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue;
+      const fileStat = fs.lstatSync(graphFile);
+      if (fileStat.isSymbolicLink() || !fileStat.isFile()) continue;
+      return graphFile;
+    } catch {
+      continue;
+    }
   }
+  return null;
 }
 
 function evaluateToolingState(options = {}) {
@@ -309,9 +323,27 @@ function evaluateToolingState(options = {}) {
 
   const stDisabledEnv = isStDisabledEnv(env);
   const stBinary = findExecutableOnPath('st', env);
+  const crewGraphMatch = findCrewGraphBinary(env, { allowLegacy: false, includeDefaultDirs: true });
+  const crewGraphBinary = crewGraphMatch.found ? crewGraphMatch.path : null;
+  const propellerGraphBinary = findExecutableOnPath('propeller-graph', env);
   const rustygraphifyBinary = findExecutableOnPath('rustygraphify', env);
   const localGraphPath = hasVerifiedLocalGraph(cwd);
   const hasSlopServer = Boolean(env && typeof env.SLOP_SERVER_URL === 'string' && env.SLOP_SERVER_URL.trim());
+
+  let ownedByFlashmob = false;
+  let graphOwner = PERSONA_OWNER_SLUG;
+  let recommendedRefreshCommand = `crew-graph build --json --owner ${PERSONA_OWNER_SLUG} --respect-owner`;
+  let graphOwnerTampered = false;
+  try {
+    const ownership = resolveEffectiveGraphOwnership({ cwd, env });
+    ownedByFlashmob = ownership.ownedByFlashmob;
+    graphOwner = ownership.effectiveOwner;
+    recommendedRefreshCommand = ownership.recommendedRefreshCommand;
+  } catch (err) {
+    if (err && /symlink|anti-hijack/i.test(String(err.message || ''))) {
+      graphOwnerTampered = true;
+    }
+  }
 
   const sloptimizeOptOut = resolved.sloptimize === 'disabled' || stDisabledEnv;
   const sloptimizeActive = !sloptimizeOptOut && Boolean(stBinary);
@@ -324,16 +356,18 @@ function evaluateToolingState(options = {}) {
         : 'active';
 
   const graphOptOut = resolved.graphNavigation === 'disabled';
-  const hasGraphTool = Boolean(stBinary || rustygraphifyBinary);
+  const hasGraphTool = Boolean(crewGraphBinary || stBinary || propellerGraphBinary || rustygraphifyBinary);
   const hasGraphSource = Boolean(localGraphPath) || (Boolean(stBinary) && hasSlopServer);
-  const graphNavigationActive = !graphOptOut && hasGraphTool && hasGraphSource;
+  const graphNavigationActive = !graphOptOut && !graphOwnerTampered && hasGraphTool && hasGraphSource;
   const graphNavigationReason = graphOptOut
     ? 'disabled_by_policy'
-    : !hasGraphTool
-      ? 'graph_binary_not_found'
-      : !hasGraphSource
-        ? 'repo_graph_not_active'
-        : 'active';
+    : graphOwnerTampered
+      ? 'graph_symlink_blocked'
+      : !hasGraphTool
+        ? 'graph_binary_not_found'
+        : !hasGraphSource
+          ? 'repo_graph_not_active'
+          : 'active';
 
   return {
     sloptimize: {
@@ -350,9 +384,14 @@ function evaluateToolingState(options = {}) {
       active: graphNavigationActive,
       optOut: graphOptOut,
       reason: graphNavigationReason,
+      crewGraphBinary: graphNavigationActive ? crewGraphBinary : null,
       stBinary: graphNavigationActive ? stBinary : null,
+      propellerGraphBinary: graphNavigationActive ? propellerGraphBinary : null,
       rustygraphifyBinary: graphNavigationActive ? rustygraphifyBinary : null,
       localGraphPath: localGraphPath || null,
+      graphOwner: ownedByFlashmob ? FLASHMOB_OWNER : graphOwner,
+      ownedByFlashmob,
+      recommendedRefreshCommand,
       promptPath: graphNavigationActive ? resolved.graphNavigationPromptPath : null,
     },
   };
@@ -468,8 +507,11 @@ function formatToolingRuntimeHint(state) {
   }
 
   if (state.graphNavigation && state.graphNavigation.active) {
+    const ownerHint = state.graphNavigation.ownedByFlashmob
+      ? 'owned by `crew-flashmob` (read-only; refresh via `crew-flashmob graph refresh`)'
+      : 'solo mode (`crew-graph build --json --owner userchamp --respect-owner`)';
     lines.push(
-      `Graph Navigation active (mode=${state.graphNavigation.mode}): for cross-file repros, lazy-load \`$CREW_GRAPH_NAVIGATION_PROMPT\` (or \`executiveModel.graphNavigationPromptPath\` in \`$CREW_CONFIG_DIR/registry.json\`) using sanitized symbols only.`
+      `Graph Navigation active (mode=${state.graphNavigation.mode}, ${ownerHint}): for cross-file repros, lazy-load \`$CREW_GRAPH_NAVIGATION_PROMPT\` (or \`executiveModel.graphNavigationPromptPath\` in \`$CREW_CONFIG_DIR/registry.json\`) using sanitized symbols only.`
     );
   } else if (state.graphNavigation && state.graphNavigation.optOut) {
     lines.push(
@@ -493,6 +535,7 @@ module.exports = {
   persistToolingConfig,
   findExecutableOnPath,
   hasVerifiedLocalGraph,
+  readGraphOwner,
   evaluateToolingState,
   lazyLoadToolingPrompt,
   formatToolingRuntimeHint,

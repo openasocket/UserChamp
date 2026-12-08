@@ -14,8 +14,8 @@
 //   2. Dataset & Source/Graph Mapping: looks up extracted HTTP/POSIX/Node/Windows error codes in
 //      `engine/datasets.js` (`userchamp-error-codes`) and maps stack frames and symbols against
 //      local repository source files via `rg` (`shell: false`, scrubbed env) or deterministic
-//      pure-Node bounded fallback, plus strictly read-only `rustygraphify-out/graph.json` lookup
-//      when present and non-symlink.
+//      pure-Node bounded fallback, plus strictly read-only code-graph lookup (`.crew/graph.json`
+//      -> `.propellerhead-graph/graph.json` -> `rustygraphify-out/graph.json`) when present and non-symlink.
 //   3. Read-Only Regression Correlation: correlates matched source files strictly read-only with
 //      recent `git log -n 5 --oneline -- <files>` (`shell: false`, scrubbed env, capped file list)
 //      and `.ai-audit/annotations.jsonl` PRISM risk deltas (`hooks/store.js` `readVibesContext` +
@@ -62,6 +62,10 @@ const {
   resolveWindowsSafeInvocation,
 } = require('../scripts/install-tools');
 const {
+  CODE_GRAPH_CANDIDATES,
+  isValidOwnerId,
+} = require('../lib/graph-owner');
+const {
   isEnclaveMode,
   queryDataset,
 } = require('./datasets');
@@ -77,7 +81,7 @@ const {
 const DEFAULT_REPORT_REL_PATH = path.join('.local', 'repro-dossier.json');
 const MAX_LOG_BYTES = 1024 * 1024; // 1 MiB per customer log input
 const MAX_ALLOWED_LOG_BYTES = 2 * 1024 * 1024; // 2 MiB hard ceiling
-const MAX_GRAPH_BYTES = 8 * 1024 * 1024; // 8 MiB cap for read-only rustygraphify-out/graph.json
+const MAX_GRAPH_BYTES = 8 * 1024 * 1024; // 8 MiB cap for read-only code-graph JSON (.crew/graph.json / legacy fallbacks)
 const MAX_GRAPH_NODES = 100000;
 const MAX_GRAPH_EDGES = 200000;
 const MAX_AUDIT_BYTES = 4 * 1024 * 1024; // 4 MiB cap for read-only .ai-audit/annotations.jsonl
@@ -996,8 +1000,12 @@ function ensureFileEntry(matchMap, relFile) {
 
 function resolveGraphNodeRelPath(resolvedRoot, node) {
   if (!isPlainObject(node)) return null;
-  const rawSource = typeof node.source_file === 'string' ? node.source_file.trim() : '';
-  if (rawSource) {
+  const rawCandidates = [
+    typeof node.file === 'string' ? node.file.trim() : '',
+    typeof node.source_file === 'string' ? node.source_file.trim() : '',
+  ];
+  for (const rawSource of rawCandidates) {
+    if (!rawSource) continue;
     if (path.isAbsolute(rawSource)) {
       if (isPathWithin(resolvedRoot, rawSource)) {
         const rel = toPosixRel(resolvedRoot, rawSource);
@@ -1008,58 +1016,78 @@ function resolveGraphNodeRelPath(resolvedRoot, node) {
       if (isSafeRepoRelativePath(cleaned)) return cleaned;
     }
   }
-  // Fallback to v2 node id format: `v2:engine/datasets.js::function_declaration:foo`
   const rawId = typeof node.id === 'string' ? node.id.trim() : '';
+  // Fallback to legacy v2 node id format: `v2:engine/datasets.js::function_declaration:foo`
   if (rawId.startsWith('v2:')) {
     const rest = rawId.slice(3);
     const sep = rest.indexOf('::');
     const filePart = (sep >= 0 ? rest.slice(0, sep) : rest).replace(/\\/g, '/');
     if (isSafeRepoRelativePath(filePart)) return filePart;
   }
+  // File-level node IDs in `crew.code-graph.v1` / `propellerhead.code-graph.v1`
+  if (rawId && !rawId.includes('::')) {
+    const cleanedId = rawId.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (isSafeRepoRelativePath(cleanedId)) return cleanedId;
+  }
   return null;
 }
 
 function parseGraphLineNumber(sourceLocation) {
+  if (typeof sourceLocation === 'number' && Number.isInteger(sourceLocation) && sourceLocation > 0) {
+    return sourceLocation;
+  }
   if (typeof sourceLocation !== 'string') return null;
   const m = sourceLocation.match(/^L?(\d+)/i);
   return m ? parseLineNum(m[1]) : null;
 }
 
 /**
- * Strictly read-only inspection of `rustygraphify-out/graph.json` when present
- * and verified non-symlink. Never writes or modifies anything in `rustygraphify-out/`.
+ * Strictly read-only inspection of code-graph JSON in canonical priority order:
+ *   1. `.crew/graph.json`                (`crew.code-graph.v1`, `crew-graph`)
+ *   2. `.propellerhead-graph/graph.json` (`propellerhead.code-graph.v1`, legacy fallback)
+ *   3. `rustygraphify-out/graph.json`    (legacy `rustygraphify` v2 fallback)
+ * Never writes or modifies any graph file or directory. Fail-closed on symlinks.
  */
-function lookupRustyGraph(resolvedRoot, frames, symbols, allowedFilesSet, options = {}) {
+function lookupCodeGraph(resolvedRoot, frames, symbols, allowedFilesSet, options = {}) {
   const warnings = [];
   if (options.noGraph) {
-    return { graphUsed: false, warnings };
+    return { graphUsed: false, graphSource: 'none', graphPath: null, graphOwner: null, warnings };
   }
 
-  const graphRel = path.join('rustygraphify-out', 'graph.json');
-  let graphAbs;
-  try {
-    graphAbs = assertPathWithinRoot(resolvedRoot, graphRel, 'rustygraphify graph');
-  } catch (err) {
-    warnings.push({
-      kind: 'graph-symlink-blocked',
-      detail: sanitizeText(String(err && err.message ? err.message : err), 120),
-    });
-    return { graphUsed: false, warnings };
+  let selectedCand = null;
+  let graphAbs = null;
+  for (const cand of CODE_GRAPH_CANDIDATES) {
+    let candAbs;
+    try {
+      candAbs = assertPathWithinRoot(resolvedRoot, cand.rel, `${cand.source} graph`);
+    } catch (err) {
+      warnings.push({
+        kind: 'graph-symlink-blocked',
+        detail: sanitizeText(String(err && err.message ? err.message : err), 120),
+      });
+      return { graphUsed: false, graphSource: 'none', graphPath: null, graphOwner: null, warnings };
+    }
+
+    let st;
+    try {
+      st = assertNotSymlinkIfExists(candAbs, `${cand.source} graph`);
+    } catch (err) {
+      warnings.push({
+        kind: 'graph-symlink-blocked',
+        detail: sanitizeText(String(err && err.message ? err.message : err), 120),
+      });
+      return { graphUsed: false, graphSource: 'none', graphPath: null, graphOwner: null, warnings };
+    }
+
+    if (st && st.isFile()) {
+      selectedCand = cand;
+      graphAbs = candAbs;
+      break;
+    }
   }
 
-  let st;
-  try {
-    st = assertNotSymlinkIfExists(graphAbs, 'rustygraphify graph');
-  } catch (err) {
-    warnings.push({
-      kind: 'graph-symlink-blocked',
-      detail: sanitizeText(String(err && err.message ? err.message : err), 120),
-    });
-    return { graphUsed: false, warnings };
-  }
-
-  if (!st || !st.isFile()) {
-    return { graphUsed: false, warnings };
+  if (!selectedCand || !graphAbs) {
+    return { graphUsed: false, graphSource: 'none', graphPath: null, graphOwner: null, warnings };
   }
 
   let graphObj;
@@ -1067,16 +1095,25 @@ function lookupRustyGraph(resolvedRoot, frames, symbols, allowedFilesSet, option
     const raw = readRegularFileBounded(graphAbs, {
       maxBytes: MAX_GRAPH_BYTES,
       baseDir: resolvedRoot,
-      label: 'rustygraphify graph',
+      label: `${selectedCand.source} graph`,
     });
-    graphObj = parseJsonPlainObject(raw, 'rustygraphify graph');
+    graphObj = parseJsonPlainObject(raw, `${selectedCand.source} graph`);
   } catch (err) {
     warnings.push({
       kind: 'graph-read-skipped',
       detail: sanitizeText(String(err && err.message ? err.message : err), 120),
     });
-    return { graphUsed: false, warnings };
+    return { graphUsed: false, graphSource: 'none', graphPath: null, graphOwner: null, warnings };
   }
+
+  const schema = typeof graphObj.schema === 'string' ? graphObj.schema : null;
+  const graphSource =
+    (schema && schema.startsWith('crew.')) || selectedCand.rel === '.crew/graph.json'
+      ? 'crew-graph'
+      : (schema && schema.startsWith('propellerhead.')) || selectedCand.rel === '.propellerhead-graph/graph.json'
+        ? 'propeller-graph'
+        : 'rustygraphify';
+  const graphOwner = isValidOwnerId(graphObj.owner) ? graphObj.owner.trim() : null;
 
   const rawNodes = Array.isArray(graphObj.nodes) ? graphObj.nodes : [];
   const rawEdges = Array.isArray(graphObj.edges)
@@ -1092,31 +1129,51 @@ function lookupRustyGraph(resolvedRoot, frames, symbols, allowedFilesSet, option
   }
 
   const nodeById = new Map();
+  const fileNodeIdByRel = new Map();
   const nodesByLabelLower = new Map();
   const nodesByRelFile = new Map();
 
+  const indexLabel = (labelStr, info) => {
+    const trimmed = typeof labelStr === 'string' ? labelStr.trim() : '';
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    let list = nodesByLabelLower.get(key);
+    if (!list) {
+      list = [];
+      nodesByLabelLower.set(key, list);
+    }
+    if (list.length < 16 && !list.some((x) => x.id === info.id && x.label === trimmed && x.line === info.line)) {
+      list.push({ ...info, label: trimmed });
+    }
+  };
+
   for (const node of nodes) {
-    if (!isPlainObject(node) || typeof node.id !== 'string') continue;
+    if (!isPlainObject(node)) continue;
     const relFile = resolveGraphNodeRelPath(resolvedRoot, node);
     if (!relFile) continue;
     if (allowedFilesSet.size > 0 && !allowedFilesSet.has(relFile)) continue;
 
+    const nodeId = typeof node.id === 'string' && node.id.trim() ? node.id.trim() : relFile;
+    const isFileNode = typeof node.file === 'string' || nodeId === relFile;
     const info = {
-      id: node.id,
+      id: nodeId,
       label: typeof node.label === 'string' ? node.label.trim() : '',
       relFile,
-      line: parseGraphLineNumber(node.source_location),
+      line: parseGraphLineNumber(node.source_location ?? node.line),
+      isFileNode,
     };
     nodeById.set(info.id, info);
+    if (isFileNode && !fileNodeIdByRel.has(relFile)) {
+      fileNodeIdByRel.set(relFile, info.id);
+    }
 
     if (info.label) {
-      const key = info.label.toLowerCase();
-      let list = nodesByLabelLower.get(key);
-      if (!list) {
-        list = [];
-        nodesByLabelLower.set(key, list);
+      indexLabel(info.label, info);
+    }
+    if (Array.isArray(node.exports)) {
+      for (const expName of node.exports.slice(0, 128)) {
+        indexLabel(expName, info);
       }
-      if (list.length < 16) list.push(info);
     }
 
     let fileNodes = nodesByRelFile.get(relFile);
@@ -1125,6 +1182,33 @@ function lookupRustyGraph(resolvedRoot, frames, symbols, allowedFilesSet, option
       nodesByRelFile.set(relFile, fileNodes);
     }
     if (fileNodes.length < 32) fileNodes.push(info);
+  }
+
+  // Index top-level `symbols` table from `crew.code-graph.v1` / `propellerhead.code-graph.v1`
+  if (isPlainObject(graphObj.symbols)) {
+    let symIndexed = 0;
+    for (const [symName, symEntry] of Object.entries(graphObj.symbols)) {
+      if (symIndexed >= MAX_GRAPH_NODES) break;
+      if (!isPlainObject(symEntry) || !Array.isArray(symEntry.definitions)) continue;
+      for (const def of symEntry.definitions.slice(0, 16)) {
+        if (!isPlainObject(def) || typeof def.file !== 'string') continue;
+        const relFile = resolveGraphNodeRelPath(resolvedRoot, { file: def.file });
+        if (!relFile) continue;
+        if (allowedFilesSet.size > 0 && !allowedFilesSet.has(relFile)) continue;
+        const nodeId = fileNodeIdByRel.get(relFile) || relFile;
+        if (!nodeById.has(nodeId)) {
+          nodeById.set(nodeId, { id: nodeId, label: symName, relFile, line: null, isFileNode: true });
+        }
+        indexLabel(symName, {
+          id: nodeId,
+          label: symName,
+          relFile,
+          line: parseGraphLineNumber(def.line),
+          isFileNode: true,
+        });
+        symIndexed += 1;
+      }
+    }
   }
 
   // Collect matched node IDs from extracted symbols and frame filenames
@@ -1150,13 +1234,15 @@ function lookupRustyGraph(resolvedRoot, frames, symbols, allowedFilesSet, option
     if (!frame.file) continue;
     if (nodesByRelFile.has(frame.file)) {
       for (const info of nodesByRelFile.get(frame.file)) {
-        if (frame.symbol && info.label && info.label.toLowerCase() === frame.symbol.toLowerCase()) {
+        const symbolMatches =
+          frame.symbol && info.label && info.label.toLowerCase() === frame.symbol.toLowerCase();
+        if (symbolMatches || info.isFileNode) {
           matchedNodeIds.add(info.id);
           hits.push({
             relFile: info.relFile,
-            label: info.label,
-            line: info.line,
-            matchedSymbol: frame.symbol,
+            label: info.label || frame.symbol || path.posix.basename(info.relFile),
+            line: info.line || frame.line || null,
+            matchedSymbol: frame.symbol || null,
             nodeId: info.id,
           });
         }
@@ -1164,13 +1250,21 @@ function lookupRustyGraph(resolvedRoot, frames, symbols, allowedFilesSet, option
     }
   }
 
-  // Find read-only adjacent neighbor files connected by graph edges
+  // Find read-only adjacent neighbor files connected by graph edges (`from`/`to` or legacy `source`/`target`)
   const neighborFilesByFile = new Map();
   if (matchedNodeIds.size > 0 && edges.length > 0) {
     for (const edge of edges) {
       if (!isPlainObject(edge)) continue;
-      const srcId = typeof edge.source === 'string' ? edge.source : '';
-      const tgtId = typeof edge.target === 'string' ? edge.target : '';
+      const srcId =
+        typeof edge.from === 'string' && edge.from.trim()
+          ? edge.from.trim()
+          : (typeof edge.source === 'string' ? edge.source.trim() : '');
+      const tgtId =
+        typeof edge.to === 'string' && edge.to.trim()
+          ? edge.to.trim()
+          : (typeof edge.target === 'string' ? edge.target.trim() : '');
+      if (!srcId || !tgtId) continue;
+
       const srcMatched = matchedNodeIds.has(srcId);
       const tgtMatched = matchedNodeIds.has(tgtId);
       if (!srcMatched && !tgtMatched) continue;
@@ -1195,12 +1289,17 @@ function lookupRustyGraph(resolvedRoot, frames, symbols, allowedFilesSet, option
 
   return {
     graphUsed: true,
+    graphSource,
+    graphPath: selectedCand.rel,
+    graphOwner,
     nodeCount: nodeById.size,
     hits,
     neighborFilesByFile,
     warnings,
   };
 }
+
+const lookupRustyGraph = lookupCodeGraph;
 
 /**
  * Pure-Node bounded symbol search fallback (zero external CLIs required).
@@ -1396,7 +1495,7 @@ function searchSymbolsWithRg(searchTerms, options) {
 
 /**
  * Maps stack frames, symbols, and distinctive error codes against local source files
- * (direct frame path match + `rg`/pure-Node search + read-only `rustygraphify-out/graph.json`).
+ * (direct frame path match + `rg`/pure-Node search + read-only `.crew/graph.json` or legacy graph).
  */
 function mapSignalsToSource(signals, options) {
   const {
@@ -1523,8 +1622,8 @@ function mapSignalsToSource(signals, options) {
     }
   }
 
-  // Pass B: Read-only `rustygraphify-out/graph.json` lookup
-  const graphRes = lookupRustyGraph(
+  // Pass B: Read-only code-graph lookup (`.crew/graph.json` -> `.propellerhead-graph/graph.json` -> `rustygraphify-out/graph.json`)
+  const graphRes = lookupCodeGraph(
     resolvedRoot,
     signals.frames,
     signals.symbols,
@@ -1680,6 +1779,9 @@ function mapSignalsToSource(signals, options) {
     searchEngine: searchResult.engine,
     sourceFilesScanned: searchResult.filesScanned,
     graphUsed: Boolean(graphRes.graphUsed),
+    graphSource: graphRes.graphSource || 'none',
+    graphPath: graphRes.graphPath || null,
+    graphOwner: graphRes.graphOwner || null,
     warnings,
   };
 }
@@ -2501,6 +2603,9 @@ function correlateRepro(options = {}) {
     searchEngine: sourceMapping.searchEngine,
     sourceFilesScanned: sourceMapping.sourceFilesScanned,
     graphUsed: sourceMapping.graphUsed,
+    graphSource: sourceMapping.graphSource,
+    graphPath: sourceMapping.graphPath,
+    graphOwner: sourceMapping.graphOwner,
     gitChecked: gitRes.gitChecked,
     matchedFiles: sourceMapping.matchedFiles,
     errorHints: datasetLookup.errorHints,
@@ -2517,6 +2622,9 @@ function correlateRepro(options = {}) {
     reproVerified,
     searchEngine: sourceMapping.searchEngine,
     graphUsed: sourceMapping.graphUsed,
+    graphSource: sourceMapping.graphSource,
+    graphPath: sourceMapping.graphPath,
+    graphOwner: sourceMapping.graphOwner,
     matchedFiles: sourceMapping.matchedFiles,
     errorHints: datasetLookup.errorHints,
     recentCommits: gitRes.recentCommits,
@@ -2699,7 +2807,7 @@ function formatHelpText() {
     'Usage: node engine/repro-correlator.js --log <path> [options]',
     '',
     'Scrubs raw customer logs/stack traces via hooks/store.js BEFORE parsing, maps frames/symbols',
-    'to local source files (rg / pure-Node fallback + read-only rustygraphify-out/graph.json),',
+    'to local source files (rg / pure-Node fallback + read-only .crew/graph.json or legacy graph),',
     'looks up error codes in offline userchamp-error-codes dataset, and correlates strictly',
     'read-only git log and .ai-audit/annotations.jsonl PRISM risk deltas.',
     '',
@@ -2709,7 +2817,7 @@ function formatHelpText() {
     '  --src <csv>           Comma-separated repo-relative source roots to search',
     '  --enclave             Enforce offline-only enclave dataset posture',
     '  --no-rg               Force pure-Node bounded scanner fallback instead of rg',
-    '  --no-graph            Skip read-only rustygraphify-out/graph.json lookup',
+    '  --no-graph            Skip read-only code-graph lookup (.crew/graph.json / legacy fallbacks)',
     '  --no-git              Skip read-only git log correlation',
     '  --out <path>          Write full scrubbed repro dossier JSON to <path>',
     '  --max-bytes <n>       Cap compact JSON stdout at 512..8192 UTF-8 bytes (default: 8192)',
@@ -2807,6 +2915,7 @@ module.exports = {
   extractErrorCodesFromScrubbedLine,
   extractSignalsFromScrubbedLog,
   lookupErrorHints,
+  lookupCodeGraph,
   lookupRustyGraph,
   searchSymbolsPureNode,
   searchSymbolsWithRg,

@@ -67,6 +67,11 @@
       "allOptionalWithFallback": true,
       "tools": [
         {
+          "id": "crew-graph",
+          "category": "graph",
+          "purpose": "Standalone pure-Rust 25-language code-graph builder (.crew/graph.json)"
+        },
+        {
           "id": "sqlite3",
           "category": "indexing",
           "purpose": "FTS5 local ticket clustering index"

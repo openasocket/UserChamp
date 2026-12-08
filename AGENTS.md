@@ -38,7 +38,7 @@ Sole writer: `.userchamp.json` (Git, censored). Emit `[USERCHAMP-TICKET]`, `[CRE
 ## Tooling: SlopTimize & Graph Navigation (On-Demand)
 
 - **SlopTimize (`st`):** `auto|enabled|disabled` (`CREW_SLOPTIMIZE_MODE=disabled`/`ST_DISABLED=1` opt-out). When active (`command -v st`), use `st` + lazy-load `sloptimize.md` (`$CREW_SLOPTIMIZE_PROMPT`/`executiveModel.sloptimizePromptPath`); else zero `st`.
-- **Graph Navigation:** Skip on non-code/single-file/literal grep. Cross-file repros: check `command -v st rustygraphify` & (`test -f rustygraphify-out/graph.json` | `st graph stats`); ONLY if active, lazy-load `graph-navigation.md` (`$CREW_GRAPH_NAVIGATION_PROMPT`/`executiveModel.graphNavigationPromptPath` in `$CREW_CONFIG_DIR/registry.json`, sanitized symbols); else skip.
+- **Graph Navigation:** Skip on non-code/single-file/literal grep. Cross-file repros: check `command -v crew-graph st` & (`test -f .crew/graph.json` | `st graph stats`); build with `--owner userchamp --respect-owner` (or defer to `crew-flashmob graph refresh`); ONLY if active, lazy-load `graph-navigation.md` (`$CREW_GRAPH_NAVIGATION_PROMPT`/`executiveModel.graphNavigationPromptPath` in `$CREW_CONFIG_DIR/registry.json`, sanitized symbols); else skip.
 
 ## Levels
 

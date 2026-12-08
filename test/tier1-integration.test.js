@@ -303,6 +303,144 @@ test('Tier 1 (repro-correlator): consumes rustygraphify-out/graph.json read-only
   );
 });
 
+test('Tier 1 (repro-correlator + doctor): prioritizes .crew/graph.json (crew.code-graph.v1 from/to edges) over legacy graphs and reports CrewFlashMob ownership handoff', (t) => {
+  const { repoDir, crewDir, env } = makeSandbox(t, 'userchamp-crew-graph-repro-');
+
+  const srcDir = path.join(repoDir, 'src', 'billing');
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(srcDir, 'checkout.js'),
+    'const { commitLedgerEntry } = require("./ledger");\nfunction finalizeInvoiceCharge(ctx) { return commitLedgerEntry(ctx); }\nmodule.exports = { finalizeInvoiceCharge };\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(srcDir, 'ledger.js'),
+    'function commitLedgerEntry(ctx) { return Boolean(ctx); }\nmodule.exports = { commitLedgerEntry };\n',
+    'utf8'
+  );
+
+  // Seed empty legacy graphs AND valid canonical .crew/graph.json (crew.code-graph.v1)
+  fs.mkdirSync(path.join(repoDir, 'rustygraphify-out'), { recursive: true });
+  fs.writeFileSync(path.join(repoDir, 'rustygraphify-out', 'graph.json'), '{"nodes":[],"edges":[]}\n', 'utf8');
+  fs.mkdirSync(path.join(repoDir, '.propellerhead-graph'), { recursive: true });
+  fs.writeFileSync(
+    path.join(repoDir, '.propellerhead-graph', 'graph.json'),
+    JSON.stringify({
+      schema: 'propellerhead.code-graph.v1',
+      nodes: [
+        { id: 'src/billing/checkout.js', file: 'src/billing/checkout.js', exports: ['finalizeInvoiceCharge'] },
+        { id: 'src/billing/ledger.js', file: 'src/billing/ledger.js', exports: ['commitLedgerEntry'] },
+      ],
+      edges: [{ from: 'src/billing/checkout.js', to: 'src/billing/ledger.js', relation: 'imports', weight: 1 }],
+    }) + '\n',
+    'utf8'
+  );
+
+  const crewGraphPath = path.join(repoDir, '.crew', 'graph.json');
+  fs.mkdirSync(path.dirname(crewGraphPath), { recursive: true });
+  const crewGraphRaw =
+    JSON.stringify(
+      {
+        schema: 'crew.code-graph.v1',
+        owner: 'crew-flashmob',
+        nodes: [
+          {
+            id: 'src/billing/checkout.js',
+            file: 'src/billing/checkout.js',
+            language: 'javascript',
+            exports: ['finalizeInvoiceCharge'],
+          },
+          {
+            id: 'src/billing/ledger.js',
+            file: 'src/billing/ledger.js',
+            language: 'javascript',
+            exports: ['commitLedgerEntry'],
+          },
+        ],
+        edges: [
+          {
+            from: 'src/billing/checkout.js',
+            to: 'src/billing/ledger.js',
+            relation: 'imports',
+            weight: 1,
+          },
+        ],
+        symbols: {
+          finalizeInvoiceCharge: {
+            definitions: [{ file: 'src/billing/checkout.js', kind: 'function', line: 2, exported: true }],
+            referencedIn: ['src/billing/checkout.js'],
+          },
+        },
+      },
+      null,
+      2
+    ) + '\n';
+  fs.writeFileSync(crewGraphPath, crewGraphRaw, 'utf8');
+
+  const logText = [
+    'RangeError: negative balance rejected',
+    '    at finalizeInvoiceCharge (src/billing/checkout.js:2:10)',
+  ].join('\n');
+
+  const res = reproCorrelator.correlateRepro({
+    root: repoDir,
+    text: logText,
+    src: ['src'],
+    noRg: true,
+    noGit: true,
+    noGraph: false,
+    writeReport: false,
+    env,
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.graphUsed, true);
+  assert.equal(res.graphSource, 'crew-graph');
+  assert.equal(res.graphPath, '.crew/graph.json');
+  assert.equal(res.graphOwner, 'crew-flashmob');
+  const match = res.matchedFiles.find((m) => m.file === 'src/billing/checkout.js');
+  assert.ok(match);
+  assert.ok(match.sources.includes('graph'));
+  assert.ok(match.graphNeighbors.includes('src/billing/ledger.js'));
+  assert.equal(fs.readFileSync(crewGraphPath, 'utf8'), crewGraphRaw, '.crew/graph.json must remain untouched (read-only)');
+
+  // When .crew/graph.json is absent, falls back cleanly to .propellerhead-graph/graph.json before rustygraphify-out
+  fs.rmSync(crewGraphPath);
+  const fallbackRes = reproCorrelator.correlateRepro({
+    root: repoDir,
+    text: logText,
+    src: ['src'],
+    noRg: true,
+    noGit: true,
+    noGraph: false,
+    writeReport: false,
+    env,
+  });
+  assert.equal(fallbackRes.graphUsed, true);
+  assert.equal(fallbackRes.graphSource, 'propeller-graph');
+  assert.equal(fallbackRes.graphPath, '.propellerhead-graph/graph.json');
+  assert.ok(
+    fallbackRes.matchedFiles.find((m) => m.file === 'src/billing/checkout.js').graphNeighbors.includes('src/billing/ledger.js')
+  );
+
+  // Restore .crew/graph.json and verify support-engine doctor reports Option A ownership handoff cleanly
+  fs.writeFileSync(crewGraphPath, crewGraphRaw, 'utf8');
+  fs.writeFileSync(
+    path.join(crewDir, 'graph-owner.json'),
+    JSON.stringify({ schemaVersion: 1, owner: 'crew-flashmob' }) + '\n',
+    'utf8'
+  );
+  const supportEngine = require('../engine/support-engine');
+  const doc = supportEngine.runDoctor({ root: repoDir, env, crewConfigDir: crewDir, probeCrew: false });
+  assert.equal(doc.ok, true);
+  assert.equal(doc.workspace.graphPresent, true);
+  assert.equal(doc.workspace.graphSource, 'crew-graph');
+  assert.equal(doc.workspace.graphPath, '.crew/graph.json');
+  assert.equal(doc.workspace.graphOwner, 'crew-flashmob');
+  assert.equal(doc.workspace.graphOwnedByFlashmob, true);
+  assert.equal(doc.workspace.graphRefreshCommand, 'crew-flashmob graph refresh');
+});
+
 // ---------------------------------------------------------------------------
 // 3. repro-correlator.js: Python / Rust / Go / Java stack trace extraction
 // ---------------------------------------------------------------------------

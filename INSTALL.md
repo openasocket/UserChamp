@@ -45,7 +45,7 @@ node scripts/install-all.js --harness antigravity --harness codex
 | `--antigravity-agents` | alias | Alias for `--antigravity-mode=agents` (4x custom agents). |
 | `--sloptimize[=auto\|enabled\|disabled]` | `auto` *(default)*, `enabled`, `disabled` | Configure SlopTimize (`st`) token-savings policy. Persists `toolingIntegration` to `${XDG_CONFIG_HOME:-~/.config}/userchamp/config.json` (read-only fallback from `$CREW_CONFIG_DIR/registry.json`, which `install-all.js` never writes). Bare `--sloptimize` sets `enabled`. |
 | `--no-sloptimize` | alias | Alias for `--sloptimize=disabled`. |
-| `--graph-nav[=auto\|enabled\|disabled]` | `auto` *(default)*, `enabled`, `disabled` | Configure RustyGraphify graph-navigation policy. Persists `toolingIntegration` to `${XDG_CONFIG_HOME:-~/.config}/userchamp/config.json` (read-only fallback from `$CREW_CONFIG_DIR/registry.json`, which `install-all.js` never writes). Bare `--graph-nav` sets `enabled`. |
+| `--graph-nav[=auto\|enabled\|disabled]` | `auto` *(default)*, `enabled`, `disabled` | Configure `crew-graph` code-graph navigation policy. Persists `toolingIntegration` to `${XDG_CONFIG_HOME:-~/.config}/userchamp/config.json` (read-only fallback from `$CREW_CONFIG_DIR/registry.json`, which `install-all.js` never writes). Bare `--graph-nav` sets `enabled`. |
 | `--no-graph-nav` | alias | Alias for `--graph-nav=disabled`. |
 | `-h`, `--help` | boolean | Print CLI usage help and exit `0`. |
 
@@ -172,9 +172,9 @@ Every non-dry-run installer execution validates `crew-persona.json` and register
 | `CREW_SLOPTIMIZE_MODE` | `auto` *(default)* \| `enabled` \| `disabled` | Controls SlopTimize (`st`) token-savings integration. |
 | `CREW_SLOPTIMIZE_PROMPT` | Absolute path to `sloptimize.md` | Optional verified prompt file lazy-loaded by `hooks/tooling.js` when SlopTimize is active. |
 | `ST_DISABLED` | `1` / `true` / `yes` / `on` | Hard opt-out for SlopTimize (`st`) execution. |
-| `CREW_GRAPH_NAVIGATION_MODE` | `auto` *(default)* \| `enabled` \| `disabled` | Controls RustyGraphify graph-navigation integration for cross-file repros. |
+| `CREW_GRAPH_NAVIGATION_MODE` | `auto` *(default)* \| `enabled` \| `disabled` | Controls `crew-graph` code-graph navigation integration for cross-file repros (with Option A `crew-flashmob` ownership handoff via `$CREW_CONFIG_DIR/graph-owner.json`). |
 | `CREW_GRAPH_NAVIGATION_PROMPT` | Absolute path to `graph-navigation.md` | Optional verified prompt file lazy-loaded by `hooks/tooling.js` when Graph Navigation is active. |
-| `SLOP_SERVER_URL` | Server URL (optional) | Enables `st`-backed remote graph source detection when `st` is on `PATH` and no local `rustygraphify-out/graph.json` exists. |
+| `SLOP_SERVER_URL` | Server URL (optional) | Enables `st`-backed remote graph source detection when `st` is on `PATH` and no local `.crew/graph.json` (or legacy graph) exists. |
 | `CREW_GIT_TRAILERS` | `0` to disable | When set to `0`, suppresses the single-line `Crew: UserChamp ...` git commit trailer. |
 | `CLAUDE_CONFIG_DIR` | Default: `~/.claude` | Overrides the Claude Code config/plugins root during sync and hook execution. |
 | `CODEX_HOME` | Default: `~/.codex` | Overrides the OpenAI Codex config/plugins root during sync and migration. |
