@@ -175,6 +175,7 @@ Every non-dry-run installer execution validates `crew-persona.json` and register
 | `CREW_GRAPH_NAVIGATION_MODE` | `auto` *(default)* \| `enabled` \| `disabled` | Controls `crew-graph` code-graph navigation integration for cross-file repros (with Option A `crew-flashmob` ownership handoff via `$CREW_CONFIG_DIR/graph-owner.json`). |
 | `CREW_GRAPH_NAVIGATION_PROMPT` | Absolute path to `graph-navigation.md` | Optional verified prompt file lazy-loaded by `hooks/tooling.js` when Graph Navigation is active. |
 | `SLOP_SERVER_URL` | Server URL (optional) | Enables `st`-backed remote graph source detection when `st` is on `PATH` and no local `.crew/graph.json` (or legacy graph) exists. |
+| `CREW_AUTO_UPDATE` | `0` to disable *(default: enabled, 24h solo)* | Disables daily solo auto-update checks (`lib/auto-update.js`, persisted in `$CREW_CONFIG_DIR/auto-update/userchamp.json`; auto-defers to CrewFlashMob when installed). `USERCHAMP_AUTO_UPDATE=0` disables only UserChamp. |
 | `CREW_GIT_TRAILERS` | `0` to disable | When set to `0`, suppresses the single-line `Crew: UserChamp ...` git commit trailer. |
 | `CLAUDE_CONFIG_DIR` | Default: `~/.claude` | Overrides the Claude Code config/plugins root during sync and hook execution. |
 | `CODEX_HOME` | Default: `~/.codex` | Overrides the OpenAI Codex config/plugins root during sync and migration. |

@@ -37,6 +37,9 @@ const {
   evaluateToolingState,
   formatToolingRuntimeHint,
 } = require('./tooling');
+const {
+  maybeSpawnBackgroundUpdateCheck,
+} = require('../lib/auto-update');
 
 function buildQueryContext(cfg, input) {
   const tags = [];
@@ -150,6 +153,14 @@ module.exports = { buildSessionStartContext };
 
 async function _runActivatedSessionStart() {
   const input = await readInput();
+  try {
+    maybeSpawnBackgroundUpdateCheck({
+      env: process.env,
+      harness: input && typeof input.harness === 'string' ? input.harness : null,
+    });
+  } catch {
+    // Non-blocking, zero-stdout daily solo auto-update trigger
+  }
   const sessionId = input.session_id || input.sessionId || '';
   const cwd = input.cwd || process.cwd();
   const sDir = typeof stateDir === 'function' ? stateDir(process.env) : null;

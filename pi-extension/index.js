@@ -35,6 +35,7 @@ const {
   selectMemoriesForTurn,
 } = require('../hooks/memory.js');
 const { parseCommand, handleSubcommand } = require('../hooks/prompt.js');
+const { maybeSpawnBackgroundUpdateCheck } = require('../lib/auto-update.js');
 
 export function parseUserchampCommand(rawInput, currentLevel = DEFAULT_LEVEL) {
   const trimmed = String(rawInput || '').trim();
@@ -267,6 +268,11 @@ export default function registerUserchampPi(host) {
   });
 
   host.on('session_start', async (_evt, ctx) => {
+    try {
+      maybeSpawnBackgroundUpdateCheck({ env: process.env, harness: 'pi' });
+    } catch {
+      // Non-blocking, zero-stdout daily solo auto-update trigger
+    }
     activeLevel = defaultLevel();
     renderStatusStrip(ctx);
   });

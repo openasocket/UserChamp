@@ -71,6 +71,7 @@ UserChamp/
 │       ├── SKILL.md                 # Unified $CREW_CONFIG_DIR 3-Tier Memory inspector (inspect|pin|edit|forget|reset)
 │       └── agents/openai.yaml       # Codex policy (allow_implicit_invocation: false)
 ├── lib/
+│   ├── auto-update.js               # Solo daily (24h) auto-updater with CrewFlashMob deferral, 0o600 atomic state, wx lockfile & hardened git sync
 │   ├── fs-safe.js                   # Shared fail-closed filesystem, symlink-safe copy/write & atomic persistence helpers
 │   └── graph-owner.js               # Standalone `crew-graph` discovery, release asset resolver & Option A `crew-flashmob` ownership handoff
 ├── hooks/

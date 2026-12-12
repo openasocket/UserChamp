@@ -47,6 +47,7 @@ const {
   HARD_INJECT_MAX_TOKENS,
   selectMemoriesForTurn,
 } = require(path.join(USERCHAMP_ROOT, 'hooks', 'memory.js'));
+const { maybeSpawnBackgroundUpdateCheck } = require(path.join(USERCHAMP_ROOT, 'lib', 'auto-update.js'));
 
 let sessionLevel = defaultLevel();
 
@@ -170,6 +171,11 @@ export default {
   id: 'userchamp',
 
   async setup(hostCtx) {
+    try {
+      maybeSpawnBackgroundUpdateCheck({ env: process.env, harness: 'opencode' });
+    } catch {
+      // Non-blocking, zero-stdout daily solo auto-update trigger
+    }
     const skills = loadBundledSkills();
     if (hostCtx?.skill?.transform) {
       await hostCtx.skill.transform((registry) => {
