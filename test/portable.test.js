@@ -726,3 +726,58 @@ test('Persona, agent, rule, and protocol docs enforce mandatory Crew: git traile
     assert.equal(body.includes('--generate-notes'), true, `${rel} must prohibit bare --generate-notes releases`);
   }
 });
+
+test('Fleet Turn-Cap Alignment (CrewFlashMob v0.8.8): agents/*.md maxTurns meet CrewFlashMob floors and skills/agents contain zero soft tool-call caps', () => {
+  const CREW_FLASHMOB_HARD_MAX = 500;
+  const CREW_FLASHMOB_VERIFIER_FLOOR = 350;
+
+  const agentsDir = path.join(ROOT, 'agents');
+  const agentFiles = fs
+    .readdirSync(agentsDir)
+    .filter((name) => name.endsWith('.md'))
+    .sort();
+  assert.ok(agentFiles.length >= 2, `Expected at least 2 agents/*.md files, found ${agentFiles.length}`);
+
+  for (const filename of agentFiles) {
+    const rel = `agents/${filename}`;
+    const raw = readText(rel);
+    const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+    assert.ok(fmMatch, `${rel} must begin with YAML frontmatter`);
+    const frontmatter = fmMatch[1];
+
+    const turnMatches = [...frontmatter.matchAll(/^(?:maxTurns|max_turns)\s*:\s*(\d+)\s*$/gm)];
+    assert.equal(
+      turnMatches.length,
+      1,
+      `${rel} must declare exactly one numeric maxTurns / max_turns frontmatter field (found ${turnMatches.length})`
+    );
+    const maxTurns = Number.parseInt(turnMatches[0][1], 10);
+    assert.ok(Number.isFinite(maxTurns), `${rel} maxTurns must be a finite integer`);
+
+    const isReadOnlyVerifier =
+      /^permissionMode\s*:\s*plan\s*$/m.test(frontmatter) ||
+      /^disallowedTools\s*:.*\bWrite\b/m.test(frontmatter);
+    const floor = isReadOnlyVerifier ? CREW_FLASHMOB_VERIFIER_FLOOR : CREW_FLASHMOB_HARD_MAX;
+    assert.ok(
+      maxTurns >= floor,
+      `${rel} maxTurns (${maxTurns}) is below CrewFlashMob v0.8.8 floor (${floor}; hardMax=${CREW_FLASHMOB_HARD_MAX})`
+    );
+  }
+
+  // Ensure zero soft tool-call caps exist across AGENTS.md, agents/*.md, and skills/*/SKILL.md
+  const softToolCallCapRe =
+    /\b(?:at most|no more than|max(?:imum)?(?:\s+of)?|limit(?:ed)?\s+to|cap(?:ped)?\s+at)\s+\d+\s+tool[-\s]*calls?\b/i;
+  const skillDirs = fs
+    .readdirSync(path.join(ROOT, 'skills'), { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => `skills/${d.name}/SKILL.md`)
+    .filter((rel) => exists(rel))
+    .sort();
+  const briefFiles = ['AGENTS.md', ...agentFiles.map((f) => `agents/${f}`), ...skillDirs];
+
+  for (const rel of briefFiles) {
+    const body = readText(rel);
+    const hit = softToolCallCapRe.exec(body);
+    assert.equal(hit, null, `Soft tool-call cap "${hit && hit[0]}" must not appear in ${rel}`);
+  }
+});

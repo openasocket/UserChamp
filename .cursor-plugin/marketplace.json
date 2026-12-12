@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Live frontline customer support, verified bug reproduction, living Help Center docs, churn prevention, and closed-loop user-pain intake into the Crew—empathetic, repro-verified, and protected on the external-human trust boundary.",
-    "version": "0.2.2"
+    "version": "0.2.3"
   },
   "plugins": [
     {

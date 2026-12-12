@@ -10,7 +10,7 @@ description: >
   [CREW-SYNC], and append deduplicated <4096B LF-only proposals to
   .rainmaker-inbox.jsonl.
 disallowedTools: Agent, Task, TeamCreate
-maxTurns: 30
+maxTurns: 500
 ---
 
 # UserChamp Subagent (`Rescue Ray / Rae`)
