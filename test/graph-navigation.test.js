@@ -159,6 +159,46 @@ test('Standalone instructions enforce validate-environment-first lazy-load contr
   assert.match(section, /zero `st`/i, 'Must explicitly prohibit st prefixing when disabled/absent');
   assert.match(section, /sanitized symbols/i, 'Must preserve UserChamp external-human trust boundary on query symbols');
 
+  // Standalone Micro-Spark hook: <= 480 B zero-bloat bullet covering gate, skip, WHEN, and HOW
+  const microSparkLine = sectionLines.find((line) => line.startsWith('- **Micro-Spark:**'));
+  assert.ok(microSparkLine, 'Tooling section must include a compact "- **Micro-Spark:**" bullet');
+  const microSparkBytes = Buffer.byteLength(`${microSparkLine}\n`, 'utf8');
+  assert.ok(
+    microSparkBytes <= 480,
+    `Micro-Spark standalone hook exceeded 480B budget (${microSparkBytes} bytes)`
+  );
+  for (const required of [
+    'CREW_MICROSPARK!=off/0/false',
+    'CREW_MICROSPARK_STANDALONE!=0/false',
+    '$CREW_CONFIG_DIR/microspark.json',
+    'personas.userchamp',
+    'crew-flashmob microspark persona-contract|toggle --persona userchamp',
+    '0-tok skip',
+    'Wave 1/2',
+    'support/workflow',
+    'error recovery',
+    'ideation',
+    'zero-tool',
+    'SPARK_HYPOTHESIS | id=SPK-## | breaks=A#|none | target= | hypothesis= | check=',
+  ]) {
+    assert.equal(
+      microSparkLine.includes(required),
+      true,
+      `Micro-Spark bullet missing required contract token: ${required}`
+    );
+  }
+
+  // Primary SKILL.md frontmatter keeps disable-model-invocation: true and description <= 140 B
+  const fmMatch = skillRaw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  assert.ok(fmMatch, 'skills/userchamp/SKILL.md must have YAML frontmatter');
+  assert.match(fmMatch[1], /^disable-model-invocation:\s*true$/m);
+  const descMatch = fmMatch[1].match(/^description:\s*"?([^\r\n"]+?)"?\s*$/m);
+  assert.ok(descMatch, 'skills/userchamp/SKILL.md must declare a description');
+  assert.ok(
+    Buffer.byteLength(descMatch[1], 'utf8') <= 140,
+    `skills/userchamp/SKILL.md description exceeded 140B (${Buffer.byteLength(descMatch[1], 'utf8')}B)`
+  );
+
   // Triage skill (where repro verification touches codebases) carries both contracts
   const triage = readText('skills/userchamp-triage/SKILL.md');
   for (const required of [
