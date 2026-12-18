@@ -135,15 +135,16 @@ test('Standalone instructions enforce validate-environment-first lazy-load contr
     'sloptimize.md',
     '$CREW_SLOPTIMIZE_PROMPT',
     'executiveModel.sloptimizePromptPath',
-    'command -v crew-graph st',
-    'test -f .crew/graph.json',
-    '--owner userchamp --respect-owner',
-    'crew-flashmob graph refresh',
-    'st graph stats',
+    'CREW_GRAPH_NAVIGATION_MODE=disabled',
+    'command -v crew-graph',
+    '.crew/graph.json',
+    'crew-flashmob graph build',
+    'crew-graph build --json --owner userchamp --respect-owner',
     'graph-navigation.md',
     '$CREW_GRAPH_NAVIGATION_PROMPT',
     'executiveModel.graphNavigationPromptPath',
     '$CREW_CONFIG_DIR/registry.json',
+    'GRAPH-ABSENT: reason=<...>',
   ]) {
     assert.equal(
       section.includes(required),
@@ -152,10 +153,15 @@ test('Standalone instructions enforce validate-environment-first lazy-load contr
     );
   }
 
-  // Explicit skip-on-non-code / skip-when-unconfigured & UserChamp trust-boundary rules
+  // Explicit skip-on-non-code / bootstrap-before-skip / GRAPH-ABSENT & UserChamp trust-boundary rules
   assert.match(section, /Skip on non-code/i, 'Must explicitly skip non-code support/KB tasks');
   assert.match(section, /ONLY if active/i, 'Must gate lazy-load strictly on verified active environment');
-  assert.match(section, /else skip/i, 'Must explicitly skip cleanly when unconfigured');
+  assert.equal(
+    section.includes('test -f .crew/graph.json'),
+    false,
+    'AGENTS.md must NOT gate crew-graph behind self-defeating `test -f .crew/graph.json` skip-before-build'
+  );
+  assert.match(section, /GRAPH-ABSENT:\s*reason=/, 'Must emit loud GRAPH-ABSENT signal instead of silent fallback');
   assert.match(section, /zero `st`/i, 'Must explicitly prohibit st prefixing when disabled/absent');
   assert.match(section, /sanitized symbols/i, 'Must preserve UserChamp external-human trust boundary on query symbols');
 
@@ -207,15 +213,16 @@ test('Standalone instructions enforce validate-environment-first lazy-load contr
     '$CREW_SLOPTIMIZE_PROMPT',
     'executiveModel.sloptimizePromptPath',
     'CREW_GRAPH_NAVIGATION_MODE=disabled',
-    'command -v crew-graph st',
-    'test -f .crew/graph.json',
-    '--owner userchamp --respect-owner',
-    'crew-flashmob graph refresh',
-    'st graph stats',
+    'command -v crew-graph',
+    '.crew/graph.json',
+    'crew-flashmob graph build',
+    '$CREW_CONFIG_DIR/graph-owner.json',
+    'crew-graph build --json --owner userchamp --respect-owner',
     '$CREW_GRAPH_NAVIGATION_PROMPT',
     'executiveModel.graphNavigationPromptPath',
     '$CREW_CONFIG_DIR/registry.json',
     '--no-server',
+    'GRAPH-ABSENT: reason=<...>',
   ]) {
     assert.equal(
       triage.includes(required),
@@ -223,6 +230,11 @@ test('Standalone instructions enforce validate-environment-first lazy-load contr
       `skills/userchamp-triage/SKILL.md missing required tooling contract token: ${required}`
     );
   }
+  assert.equal(
+    triage.includes('test -f .crew/graph.json'),
+    false,
+    'skills/userchamp-triage/SKILL.md must NOT gate crew-graph behind self-defeating `test -f .crew/graph.json`'
+  );
 });
 
 test('Installer CLI flag parsing supports tri-state SlopTimize & Graph Navigation flags and rejects invalid values', () => {
@@ -695,4 +707,164 @@ test('.gitignore protects /.crew/graph.json, /.propellerhead-graph/, /rustygraph
       `git check-ignore failed to confirm ${samplePath} is ignored: ${check.stderr}`
     );
   }
+});
+
+test('crew-graph bootstrap regression (CrewFlashMob 1a63a3d parity): SKILL.md gates bootstrap missing .crew/graph.json with GRAPH-ABSENT signaling and offline MIN_CREW_GRAPH_VERSION=0.4.0 / --upgrade / --enclave enforcement', async (t) => {
+  const installTools = require('../scripts/install-tools');
+
+  // 1. All SKILL.md files with crew-graph instructions bootstrap missing .crew/graph.json and never use self-defeating test -f .crew/graph.json
+  for (const rel of ['AGENTS.md', 'skills/userchamp/SKILL.md', 'skills/userchamp-triage/SKILL.md']) {
+    const content = readText(rel);
+    assert.equal(
+      content.includes('test -f .crew/graph.json'),
+      false,
+      `${rel} must not contain self-defeating "test -f .crew/graph.json" skip-before-build gate`
+    );
+    assert.equal(
+      content.includes('command -v crew-graph'),
+      true,
+      `${rel} must check "command -v crew-graph" first`
+    );
+    assert.equal(
+      content.includes('crew-flashmob graph build'),
+      true,
+      `${rel} must bootstrap via "crew-flashmob graph build" when crew-flashmob owns graph-owner.json`
+    );
+    assert.equal(
+      content.includes('crew-graph build --json --owner userchamp --respect-owner'),
+      true,
+      `${rel} must bootstrap solo via "crew-graph build --json --owner userchamp --respect-owner"`
+    );
+    assert.equal(
+      content.includes('GRAPH-ABSENT: reason=<...>'),
+      true,
+      `${rel} must emit "GRAPH-ABSENT: reason=<...>" when skipped on a code repo`
+    );
+  }
+
+  // 2. Ownership handoff recommends `crew-flashmob graph build` when `.crew/graph.json` is missing
+  const { repoDir, binDir, env } = makeToolingSandbox(t, 'userchamp-graph-bootstrap-');
+  createFakeExecutable(binDir, 'crew-graph');
+  const withBinEnv = { ...env, PATH: binDir };
+  fs.writeFileSync(
+    path.join(env.CREW_CONFIG_DIR, 'graph-owner.json'),
+    JSON.stringify({ schemaVersion: 1, owner: 'crew-flashmob', binary: 'crew-graph', storePath: '.crew/graph.json' }) + '\n',
+    'utf8'
+  );
+  const missingBootstrap = graphOwner.runSoloGraphBuild({
+    cwd: repoDir,
+    env: withBinEnv,
+    spawnFn: () => {
+      throw new Error('Must yield to crew-flashmob when graph-owner.json sets owner: crew-flashmob');
+    },
+  });
+  assert.equal(missingBootstrap.ok, true);
+  assert.equal(missingBootstrap.deferred, true);
+  assert.equal(missingBootstrap.recommendedCommand, 'crew-flashmob graph build');
+  const effOwn = graphOwner.resolveEffectiveGraphOwnership({ cwd: repoDir, env: withBinEnv });
+  assert.equal(effOwn.recommendedBootstrapCommand, 'crew-flashmob graph build');
+
+  // 3. Offline MIN_CREW_GRAPH_VERSION = "0.4.0" probing, --upgrade hint, and --enclave hard-block
+  assert.equal(graphOwner.MIN_CREW_GRAPH_VERSION, '0.4.0');
+  assert.equal(installTools.TOOL_CATALOG['crew-graph'].minVersion, '0.4.0');
+  assert.equal(graphOwner.parseCrewGraphVersion('crew-graph 0.4.0\n'), '0.4.0');
+  assert.equal(graphOwner.parseCrewGraphVersion('crew-graph v0.3.2 (abc123)'), '0.3.2');
+  assert.equal(graphOwner.compareSemver('0.3.2', '0.4.0'), -1);
+  assert.equal(graphOwner.compareSemver('0.4.0', '0.4.0'), 0);
+  assert.equal(graphOwner.compareSemver('0.5.1', '0.4.0'), 1);
+
+  const outdatedInfo = graphOwner.inspectCrewGraphVersion({
+    env: withBinEnv,
+    includeDefaultDirs: false,
+    spawnFn: () => ({ status: 0, stdout: 'crew-graph 0.3.2\n', stderr: '' }),
+  });
+  assert.equal(outdatedInfo.found, true);
+  assert.equal(outdatedInfo.version, '0.3.2');
+  assert.equal(outdatedInfo.outdated, true);
+  assert.equal(outdatedInfo.upgradeHint, 'crew-flashmob graph upgrade');
+
+  const currentInfo = graphOwner.inspectCrewGraphVersion({
+    env: withBinEnv,
+    includeDefaultDirs: false,
+    spawnFn: () => ({ status: 0, stdout: 'crew-graph 0.4.0\n', stderr: '' }),
+  });
+  assert.equal(currentInfo.outdated, false);
+  assert.equal(currentInfo.upgradeHint, null);
+
+  // CLI flag parsing for --upgrade and --enclave
+  const parsedFlags = installTools.parseCliArgs(['--tools', 'crew-graph', '--upgrade', '--enclave', '--dry-run']);
+  assert.equal(parsedFlags.upgrade, true);
+  assert.equal(parsedFlags.enclave, true);
+  assert.equal(parsedFlags.dryRun, true);
+
+  // FlashMob-owned outdated check reports outdated + crew-flashmob graph upgrade hint; --upgrade delegates
+  const fmCheckPlan = installTools.buildInstallPlan({
+    platform: 'linux',
+    tools: ['crew-graph'],
+    env: withBinEnv,
+    includeDefaultDirs: false,
+    managers: { cargo: '/usr/local/bin/cargo' },
+    versionSpawnFn: () => ({ status: 0, stdout: 'crew-graph 0.3.2\n', stderr: '' }),
+  });
+  assert.equal(fmCheckPlan.outdated, 1);
+  assert.equal(fmCheckPlan.items[0].installedVersion, '0.3.2');
+  assert.equal(fmCheckPlan.items[0].outdated, true);
+  assert.match(fmCheckPlan.items[0].note, /crew-flashmob graph upgrade/);
+
+  // Solo --upgrade adds cargo --force (and --enclave hard-blocks with zero spawn calls)
+  fs.rmSync(path.join(env.CREW_CONFIG_DIR, 'graph-owner.json'));
+  const soloUpgradePlan = installTools.buildInstallPlan({
+    platform: 'linux',
+    tools: ['crew-graph'],
+    upgrade: true,
+    env: withBinEnv,
+    includeDefaultDirs: false,
+    managers: { cargo: '/usr/local/bin/cargo' },
+    versionSpawnFn: () => ({ status: 0, stdout: 'crew-graph 0.3.2\n', stderr: '' }),
+  });
+  assert.equal(soloUpgradePlan.items[0].action, 'upgrade');
+  assert.equal(soloUpgradePlan.items[0].args.includes('--force'), true);
+  const dryUpgradeReport = installTools.executeInstallPlan(soloUpgradePlan, {
+    dryRun: true,
+    spawnFn: () => {
+      throw new Error('dryRun must never spawn installer');
+    },
+  });
+  assert.equal(dryUpgradeReport.results[0].status, 'would-upgrade');
+  assert.equal(dryUpgradeReport.summary.wouldUpgrade, 1);
+
+  const enclavePlan = installTools.buildInstallPlan({
+    platform: 'linux',
+    tools: ['crew-graph'],
+    upgrade: true,
+    enclave: true,
+    env: withBinEnv,
+    includeDefaultDirs: false,
+    managers: { cargo: '/usr/local/bin/cargo' },
+    versionSpawnFn: () => ({ status: 0, stdout: 'crew-graph 0.3.2\n', stderr: '' }),
+  });
+  assert.equal(enclavePlan.enclave, true);
+  assert.equal(enclavePlan.blockedEnclave, 1);
+  assert.equal(enclavePlan.items[0].action, 'blocked-enclave');
+  const enclaveReport = installTools.executeInstallPlan(enclavePlan, {
+    dryRun: false,
+    spawnFn: () => {
+      throw new Error('--enclave must hard-block remote install/upgrade');
+    },
+  });
+  assert.equal(enclaveReport.results[0].status, 'blocked-enclave');
+  assert.equal(enclaveReport.summary.blockedEnclave, 1);
+
+  await assert.rejects(
+    () => installTools.installCrewGraphRelease({
+      platform: 'linux',
+      arch: 'x64',
+      enclave: true,
+      env: withBinEnv,
+      downloadFn: () => {
+        throw new Error('Must never attempt network download in --enclave mode');
+      },
+    }),
+    /enclave/i
+  );
 });
