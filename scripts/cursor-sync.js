@@ -200,7 +200,7 @@ function copyPluginItemsSafe(rootDir, pluginDest, items, baseDir) {
   }
 }
 
-function syncCursorHarness({ rootDir, pluginId, version, env = process.env, home, dryRun = false, syncItems = [] }) {
+function syncCursorHarness({ rootDir, pluginId, version, env = process.env, home, dryRun = false, noHooks = false, syncItems = [] }) {
   const resolvedHome = home || (env && (env.HOME || env.USERPROFILE)) || os.homedir();
   const cursorRoot = resolveCursorRoot(resolvedHome, env);
   const binPath = findCursorBinary(env);
@@ -247,19 +247,22 @@ function syncCursorHarness({ rootDir, pluginId, version, env = process.env, home
   // Validate hooks.json and adapterPath BEFORE mutating plugin files so corrupt
   // hooks.json or unsafe paths fail closed cleanly without partial writes.
   const hooksFile = path.join(cursorRoot, 'hooks.json');
-  const hooksStat = assertNotSymlinkIfExists(hooksFile, 'cursor hooks.json');
-  let existingHooks = {};
-  if (hooksStat) {
-    if (!hooksStat.isFile()) {
-      throw new Error(`Invalid cursor hooks.json: expected regular file at ${hooksFile}`);
+  let mergedHooks = null;
+  if (!noHooks) {
+    const hooksStat = assertNotSymlinkIfExists(hooksFile, 'cursor hooks.json');
+    let existingHooks = {};
+    if (hooksStat) {
+      if (!hooksStat.isFile()) {
+        throw new Error(`Invalid cursor hooks.json: expected regular file at ${hooksFile}`);
+      }
+      const rawHooks = readRegularFileBounded(hooksFile, {
+        baseDir: cursorRoot,
+        label: 'cursor hooks.json',
+      });
+      existingHooks = parseJsonPlainObject(rawHooks, 'cursor hooks.json');
     }
-    const rawHooks = readRegularFileBounded(hooksFile, {
-      baseDir: cursorRoot,
-      label: 'cursor hooks.json',
-    });
-    existingHooks = parseJsonPlainObject(rawHooks, 'cursor hooks.json');
+    mergedHooks = mergeCursorHooksJson(existingHooks, pluginId, pluginDest);
   }
-  const mergedHooks = mergeCursorHooksJson(existingHooks, pluginId, pluginDest);
 
   const items =
     syncItems.length > 0
@@ -332,11 +335,13 @@ function syncCursorHarness({ rootDir, pluginId, version, env = process.env, home
     }
   }
 
-  writeFileAtomicSafe(hooksFile, JSON.stringify(mergedHooks, null, 2) + '\n', {
-    mode: 0o600,
-    baseDir: cursorRoot,
-    label: 'cursor hooks.json',
-  });
+  if (!noHooks && mergedHooks) {
+    writeFileAtomicSafe(hooksFile, JSON.stringify(mergedHooks, null, 2) + '\n', {
+      mode: 0o600,
+      baseDir: cursorRoot,
+      label: 'cursor hooks.json',
+    });
+  }
 
   return {
     harness: 'Cursor',
@@ -347,7 +352,9 @@ function syncCursorHarness({ rootDir, pluginId, version, env = process.env, home
     pruned: [],
     targets: [pluginDest],
     copiedCount: items.length,
-    action: `synced plugin, rules, skills, agents & hooks -> v${version}`,
+    action: noHooks
+      ? `synced plugin, rules, skills & agents -> v${version} (managed/--no-hooks)`
+      : `synced plugin, rules, skills, agents & hooks -> v${version}`,
   };
 }
 

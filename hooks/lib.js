@@ -136,7 +136,16 @@ function crewConfigDir(env = process.env) {
 }
 
 function claudeDir(env = process.env) {
-  return env.CLAUDE_CONFIG_DIR || path.join(getHomeDir(env), '.claude');
+  const safeEnv = env || process.env;
+  const raw = typeof safeEnv.CLAUDE_CONFIG_DIR === 'string' ? safeEnv.CLAUDE_CONFIG_DIR.trim() : '';
+  return raw ? path.resolve(raw) : path.join(getHomeDir(safeEnv), '.claude');
+}
+
+function claudeConfigRoots(env = process.env) {
+  const safeEnv = env || process.env;
+  const defaultRoot = path.resolve(path.join(getHomeDir(safeEnv), '.claude'));
+  const activeRoot = path.resolve(claudeDir(safeEnv));
+  return activeRoot !== defaultRoot ? [activeRoot, defaultRoot] : [defaultRoot];
 }
 
 function telemetryDir(env = process.env) {
@@ -441,6 +450,7 @@ module.exports = {
   configBase,
   crewConfigDir,
   claudeDir,
+  claudeConfigRoots,
   telemetryDir,
   readRegularFileBounded,
   readUserchampConfig,

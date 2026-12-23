@@ -744,6 +744,24 @@ function getDynamicSiblingStoreMap(selfId = 'userchamp', env = process.env) {
   return siblings;
 }
 
+function isRealDirNoSymlink(dirPath) {
+  try {
+    const st = fs.lstatSync(dirPath);
+    return !st.isSymbolicLink() && st.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function resolveClaudeConfigRoots(env = process.env) {
+  const home = getHomeDir(env);
+  const defaultRoot = path.resolve(path.join(home, '.claude'));
+  const rawExplicit =
+    env && typeof env.CLAUDE_CONFIG_DIR === 'string' ? env.CLAUDE_CONFIG_DIR.trim() : '';
+  const activeRoot = rawExplicit ? path.resolve(rawExplicit) : defaultRoot;
+  return activeRoot !== defaultRoot ? [activeRoot, defaultRoot] : [defaultRoot];
+}
+
 function detectCrewEnsemble(selfId = 'userchamp', cwd = process.cwd(), env = process.env) {
   const normalizedSelf = String(selfId || 'userchamp').toLowerCase().trim();
 
@@ -758,7 +776,8 @@ function detectCrewEnsemble(selfId = 'userchamp', cwd = process.cwd(), env = pro
   }
 
   const home = getHomeDir(env);
-  const claudeRoot = (env && env.CLAUDE_CONFIG_DIR) || path.join(home, '.claude');
+  const claudeRoots = resolveClaudeConfigRoots(env);
+  const claudeRoot = claudeRoots[0];
   const codexRoot = (env && env.CODEX_HOME) || path.join(home, '.codex');
   const xdgConfig = (env && env.XDG_CONFIG_HOME) || path.join(home, '.config');
   const cursorRoot = (env && env.CURSOR_CONFIG_DIR)
@@ -779,7 +798,7 @@ function detectCrewEnsemble(selfId = 'userchamp', cwd = process.cwd(), env = pro
   const activeHarness = detectHarness(env);
   const explicitOverride = Boolean(env && typeof env.CREW_HARNESS === 'string' && env.CREW_HARNESS.trim());
   const harnessRootFor = {
-    claude: claudeRoot,
+    claude: claudeRoots.find((r) => isRealDirNoSymlink(r)) || claudeRoot,
     codex: codexRoot,
     copilot: copilotRoot,
     grok: grokRoot,
@@ -837,24 +856,29 @@ function detectCrewEnsemble(selfId = 'userchamp', cwd = process.cwd(), env = pro
     detected.add(id);
   }
 
-  let claudeEnabled = null;
+  const claudeRootStates = [];
   if (shouldScan('claude')) {
-    const claudeSettingsPath = path.join(claudeRoot, 'settings.json');
-    try {
-      const rawSettings = readRegularFileBounded(claudeSettingsPath, DEFAULT_MAX_SETTINGS_BYTES);
-      const settings = JSON.parse(rawSettings);
-      if (
-        settings &&
-        typeof settings === 'object' &&
-        !Array.isArray(settings) &&
-        settings.enabledPlugins &&
-        typeof settings.enabledPlugins === 'object' &&
-        !Array.isArray(settings.enabledPlugins)
-      ) {
-        claudeEnabled = settings.enabledPlugins;
+    for (const root of claudeRoots) {
+      if (!isRealDirNoSymlink(root)) continue;
+      let enabled = null;
+      const claudeSettingsPath = path.join(root, 'settings.json');
+      try {
+        const rawSettings = readRegularFileBounded(claudeSettingsPath, DEFAULT_MAX_SETTINGS_BYTES);
+        const settings = JSON.parse(rawSettings);
+        if (
+          settings &&
+          typeof settings === 'object' &&
+          !Array.isArray(settings) &&
+          settings.enabledPlugins &&
+          typeof settings.enabledPlugins === 'object' &&
+          !Array.isArray(settings.enabledPlugins)
+        ) {
+          enabled = settings.enabledPlugins;
+        }
+      } catch {
+        // Ignore missing, symlinked, oversized, or malformed settings.json
       }
-    } catch {
-      // Ignore missing, symlinked, oversized, or malformed settings.json
+      claudeRootStates.push({ root, enabled });
     }
   }
 
@@ -873,15 +897,31 @@ function detectCrewEnsemble(selfId = 'userchamp', cwd = process.cwd(), env = pro
   for (const [id, info] of catalog.entries()) {
     if (detected.has(id)) continue;
     if (shouldScan('claude')) {
-      if (claudeEnabled && claudeEnabled[`${id}@${id}`] === true) {
-        detected.add(id);
-        continue;
-      }
-      if (
-        fs.existsSync(path.join(claudeRoot, 'plugins', 'marketplaces', id)) ||
-        fs.existsSync(path.join(claudeRoot, 'plugins', 'cache', id))
-      ) {
-        if (!claudeEnabled || claudeEnabled[`${id}@${id}`] !== false) {
+      const primaryState = claudeRootStates[0];
+      const explicitlyDisabledInPrimary = Boolean(
+        primaryState &&
+        primaryState.root === claudeRoot &&
+        primaryState.enabled &&
+        primaryState.enabled[`${id}@${id}`] === false
+      );
+      if (!explicitlyDisabledInPrimary) {
+        let foundInClaude = false;
+        for (const state of claudeRootStates) {
+          if (state.enabled && state.enabled[`${id}@${id}`] === true) {
+            foundInClaude = true;
+            break;
+          }
+          if (
+            isRealDirNoSymlink(path.join(state.root, 'plugins', 'marketplaces', id)) ||
+            isRealDirNoSymlink(path.join(state.root, 'plugins', 'cache', id))
+          ) {
+            if (!state.enabled || state.enabled[`${id}@${id}`] !== false) {
+              foundInClaude = true;
+              break;
+            }
+          }
+        }
+        if (foundInClaude) {
           detected.add(id);
           continue;
         }
@@ -1017,6 +1057,7 @@ module.exports = {
   getCrewStoreFiles,
   getDynamicSiblingStoreMap,
   SUPPORTED_ENSEMBLE_HARNESSES,
+  resolveClaudeConfigRoots,
   detectHarness,
   detectCrewEnsemble,
   formatEnsembleRules,
