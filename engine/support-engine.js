@@ -73,11 +73,13 @@ const {
 
 const {
   runKbDrift,
+  toToonKbDriftPayload,
   parseCliArgs: parseKbDriftArgs,
 } = require('./kb-drift');
 
 const {
   runTicketCluster,
+  toToonTicketClusterPayload,
   parseCliArgs: parseTicketClusterArgs,
 } = require('./ticket-cluster');
 
@@ -90,10 +92,17 @@ const {
 
 const {
   correlateRepro,
+  toToonReproPayload,
   readStdinBounded: readReproStdinBounded,
   parseCliArgs: parseReproArgs,
   MAX_LOG_BYTES: MAX_REPRO_LOG_BYTES,
 } = require('./repro-correlator');
+
+const {
+  MAX_TOON_OUTPUT_BYTES,
+  capToonPayload,
+  resolveCliOutputFormat,
+} = require('./toon-format');
 
 const {
   getDatasetsStatus,
@@ -426,6 +435,80 @@ function formatBoundedJsonOutput(payload, options = {}) {
   }
 
   return JSON.stringify({ ok: out.ok !== false, truncated: true });
+}
+
+function formatBoundedToonOutput(payload, options = {}) {
+  const opts = isPlainObject(options) ? options : {};
+  const requestedCap = Number(opts.maxBytes);
+  const cap = Math.min(
+    MAX_TOON_OUTPUT_BYTES,
+    Math.max(64, Number.isFinite(requestedCap) ? Math.floor(requestedCap) : MAX_TOON_OUTPUT_BYTES - 1)
+  );
+  return capToonPayload(payload, cap, { minTabularRows: opts.minTabularRows ?? 1 });
+}
+
+function toToonLoopAuditPayload(payload) {
+  const joinVals = (arr) => (Array.isArray(arr) ? arr.join(' ') : '');
+  const unclosedTickets = Array.isArray(payload.unclosedTickets)
+    ? payload.unclosedTickets.map((t) => ({
+        id: t.id || '',
+        severity: t.severity || '',
+        category: t.category || '',
+        status: t.status || '',
+        reopened: Boolean(t.reopened),
+        reproVerified: Boolean(t.reproVerified),
+        kbUpdated: Boolean(t.kbUpdated),
+        inboxProposalId: t.inboxProposalId || '',
+        missingLoopClosure: Boolean(t.missingLoopClosure),
+        missingActions: joinVals(t.missingActions),
+        recommendedRoute: joinVals(t.recommendedRoute),
+        summary: t.summary || '',
+      }))
+    : [];
+  const orphanedInboxRefs = Array.isArray(payload.orphanedInboxRefs)
+    ? payload.orphanedInboxRefs.map((r) => ({
+        source: r.source || '',
+        id: r.id || '',
+        inboxProposalId: r.inboxProposalId || '',
+      }))
+    : [];
+  const unlinkedChurnSignals = Array.isArray(payload.unlinkedChurnSignals)
+    ? payload.unlinkedChurnSignals.map((c) => ({
+        id: c.id || '',
+        severity: c.severity || '',
+        occurrences: Number(c.occurrences) || 0,
+        theme: c.theme || '',
+        inboxProposalId: c.inboxProposalId || '',
+        reason: c.reason || '',
+      }))
+    : [];
+  const warnings = Array.isArray(payload.warnings)
+    ? payload.warnings.map((w) => ({
+        kind: (w && w.kind) || 'warning',
+        detail: (w && w.detail) || '',
+      }))
+    : [];
+
+  return {
+    ok: Boolean(payload.ok),
+    command: payload.command || 'loop-audit',
+    enclave: Boolean(payload.enclave),
+    readOnly: payload.readOnly !== false,
+    storePresent: Boolean(payload.storePresent),
+    healthy: Boolean(payload.healthy),
+    summary: payload.summary || {},
+    crisisBreaker: payload.crisisBreaker || {},
+    unclosedTickets,
+    orphanedInboxRefs,
+    unlinkedChurnSignals,
+    kbStatus: payload.kbStatus || {},
+    inboxStatus: payload.inboxStatus || {},
+    storeIntegrity: payload.storeIntegrity || {},
+    vibesContext: payload.vibesContext || {},
+    ...(warnings.length > 0 ? { warnings } : {}),
+    fullReportPath: payload.fullReportPath || null,
+    truncated: Boolean(payload.truncated),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1282,6 +1365,9 @@ function runLoopAudit(options = {}) {
   }
 
   basePayload.fullReportPath = fullReportPath;
+  if (options.skipByteCap === true) {
+    return basePayload;
+  }
   const boundedJson = formatBoundedJsonOutput(basePayload, {
     maxBytes,
     outPath: fullReportPath || options.out || null,
@@ -1508,6 +1594,9 @@ function runDoctor(options = {}) {
       : resolvedOut;
   }
 
+  if (options.skipByteCap === true) {
+    return payload;
+  }
   const boundedJson = formatBoundedJsonOutput(payload, {
     maxBytes,
     outPath: payload.fullReportPath || options.out || null,
@@ -1527,6 +1616,9 @@ function parseLoopAuditArgs(argv = []) {
     out: null,
     maxBytes: MAX_JSON_OUTPUT_BYTES,
     json: false,
+    toon: false,
+    format: undefined,
+    outputFormat: 'human',
     help: false,
   };
 
@@ -1544,6 +1636,13 @@ function parseLoopAuditArgs(argv = []) {
       opts.help = true;
     } else if (arg === '--json') {
       opts.json = true;
+    } else if (arg === '--toon') {
+      opts.toon = true;
+    } else if (arg === '--format') {
+      opts.format = requireValue(arg, i);
+      i += 1;
+    } else if (arg.startsWith('--format=')) {
+      opts.format = arg.slice('--format='.length);
     } else if (arg === '--enclave') {
       opts.enclave = true;
     } else if (arg === '--root') {
@@ -1581,6 +1680,19 @@ function parseLoopAuditArgs(argv = []) {
       throw makeEngineError('ENGINE_CLI_INVALID', `Unknown argument for loop-audit: ${arg}`);
     }
   }
+  if (!opts.help) {
+    try {
+      opts.outputFormat = resolveCliOutputFormat({
+        json: opts.json,
+        toon: opts.toon,
+        format: opts.format,
+      });
+    } catch (err) {
+      throw makeEngineError('ENGINE_CLI_INVALID', err.message || String(err));
+    }
+    opts.json = opts.outputFormat === 'json';
+    opts.toon = opts.outputFormat === 'toon';
+  }
   return opts;
 }
 
@@ -1592,6 +1704,9 @@ function parseDoctorArgs(argv = []) {
     out: null,
     maxBytes: MAX_JSON_OUTPUT_BYTES,
     json: false,
+    toon: false,
+    format: undefined,
+    outputFormat: 'human',
     help: false,
   };
 
@@ -1609,6 +1724,13 @@ function parseDoctorArgs(argv = []) {
       opts.help = true;
     } else if (arg === '--json') {
       opts.json = true;
+    } else if (arg === '--toon') {
+      opts.toon = true;
+    } else if (arg === '--format') {
+      opts.format = requireValue(arg, i);
+      i += 1;
+    } else if (arg.startsWith('--format=')) {
+      opts.format = arg.slice('--format='.length);
     } else if (arg === '--enclave') {
       opts.enclave = true;
     } else if (arg === '--root') {
@@ -1645,6 +1767,19 @@ function parseDoctorArgs(argv = []) {
     } else {
       throw makeEngineError('ENGINE_CLI_INVALID', `Unknown argument for doctor: ${arg}`);
     }
+  }
+  if (!opts.help) {
+    try {
+      opts.outputFormat = resolveCliOutputFormat({
+        json: opts.json,
+        toon: opts.toon,
+        format: opts.format,
+      });
+    } catch (err) {
+      throw makeEngineError('ENGINE_CLI_INVALID', err.message || String(err));
+    }
+    opts.json = opts.outputFormat === 'json';
+    opts.toon = opts.outputFormat === 'toon';
   }
   return opts;
 }
@@ -1684,9 +1819,11 @@ function formatSubcommandHelp(subcommand) {
       '  --no-rg             Force pure-Node bounded scanner fallback instead of rg',
       '  --root <dir>        Repository root directory (default: cwd)',
       '  --out <path>        Write full report JSON (default: .local/kb-drift-report.json)',
-      '  --max-bytes <n>     Cap compact JSON stdout at 512..8192 UTF-8 bytes (default: 8192)',
-      '  --json              Emit compact bounded JSON (<= 8192 UTF-8 bytes)',
-      '  -h, --help          Show this help text',
+      '  --max-bytes <n>       Cap compact stdout at 512..8192 UTF-8 bytes (default: 8192)',
+      '  --json                Emit compact bounded JSON (<= 8192 UTF-8 bytes)',
+      '  --format <json|toon>  Emit compact JSON or encode-only TOON (<= 8192 UTF-8 bytes)',
+      '  --toon                Shorthand for --format toon',
+      '  -h, --help            Show this help text',
     ].join('\n');
   }
   if (subcommand === 'cluster-tickets') {
@@ -1707,8 +1844,10 @@ function formatSubcommandHelp(subcommand) {
       '  --paranoid               Apply paranoid Repro-Verified validation to inbox proposals',
       '  --root <dir>             Repository root directory (default: cwd)',
       '  --out <path>             Write full scrubbed cluster report JSON (default: .local/ticket-clusters.json)',
-      '  --max-bytes <n>          Cap compact JSON stdout at 512..8192 UTF-8 bytes (default: 8192)',
+      '  --max-bytes <n>          Cap compact stdout at 512..8192 UTF-8 bytes (default: 8192)',
       '  --json                   Emit compact bounded JSON (<= 8192 UTF-8 bytes)',
+      '  --format <json|toon>     Emit compact JSON or encode-only TOON (<= 8192 UTF-8 bytes)',
+      '  --toon                   Shorthand for --format toon',
       '  -h, --help               Show this help text',
     ].join('\n');
   }
@@ -1745,8 +1884,10 @@ function formatSubcommandHelp(subcommand) {
       '  --no-git              Skip read-only git log correlation',
       '  --root <dir>          Repository root directory (default: cwd)',
       '  --out <path>          Write full scrubbed repro dossier JSON to <path>',
-      '  --max-bytes <n>       Cap compact JSON stdout at 512..8192 UTF-8 bytes (default: 8192)',
+      '  --max-bytes <n>       Cap compact stdout at 512..8192 UTF-8 bytes (default: 8192)',
       '  --json                Emit compact bounded JSON (<= 8192 UTF-8 bytes)',
+      '  --format <json|toon>  Emit compact JSON or encode-only TOON (<= 8192 UTF-8 bytes)',
+      '  --toon                Shorthand for --format toon',
       '  -h, --help            Show this help text',
     ].join('\n');
   }
@@ -1760,8 +1901,10 @@ function formatSubcommandHelp(subcommand) {
       '  --enclave             Enforce offline-only enclave posture',
       '  --root <dir>          Repository root directory (default: cwd)',
       '  --out <path>          Write full read-only audit report JSON to <path>',
-      '  --max-bytes <n>       Cap compact JSON stdout at 512..8192 UTF-8 bytes (default: 8192)',
+      '  --max-bytes <n>       Cap compact stdout at 512..8192 UTF-8 bytes (default: 8192)',
       '  --json                Emit compact bounded JSON (<= 8192 UTF-8 bytes)',
+      '  --format <json|toon>  Emit compact JSON or encode-only TOON (<= 8192 UTF-8 bytes)',
+      '  --toon                Shorthand for --format toon',
       '  -h, --help            Show this help text',
     ].join('\n');
   }
@@ -1779,8 +1922,10 @@ function formatSubcommandHelp(subcommand) {
       '  --enclave             Evaluate dataset readiness under enclave posture',
       '  --root <dir>          Repository root directory (default: cwd)',
       '  --out <path>          Write full doctor report JSON to <path>',
-      '  --max-bytes <n>       Cap compact JSON stdout at 512..8192 UTF-8 bytes (default: 8192)',
+      '  --max-bytes <n>       Cap compact stdout at 512..8192 UTF-8 bytes (default: 8192)',
       '  --json                Emit compact bounded JSON (<= 8192 UTF-8 bytes)',
+      '  --format <json|toon>  Emit compact JSON or encode-only TOON (<= 8192 UTF-8 bytes)',
+      '  --toon                Shorthand for --format toon',
       '  -h, --help            Show this help text',
     ].join('\n');
   }
@@ -1936,7 +2081,9 @@ async function runSupportEngine(argv = [], runtimeOptions = {}) {
   const args = Array.isArray(argv) ? argv.map(String) : [];
   const env = runtimeOptions.env || process.env;
   const stdinStream = runtimeOptions.stdin || process.stdin;
-  const wantJsonGlobal = args.includes('--json');
+  const hasToonOrFormat =
+    args.includes('--toon') || args.some((a) => a === '--format' || a.startsWith('--format='));
+  const wantJsonGlobal = args.includes('--json') && !hasToonOrFormat;
 
   if (args.length === 0 || args[0] === '-h' || args[0] === '--help') {
     return {
@@ -2015,11 +2162,21 @@ async function runSupportEngine(argv = [], runtimeOptions = {}) {
     try {
       const result = runKbDrift({
         ...opts,
+        skipByteCap: opts.toon === true,
         enclave: opts.enclave === true ? true : undefined,
         env,
         ...(runtimeOptions.spawnFn ? { spawnFn: runtimeOptions.spawnFn } : {}),
         ...(runtimeOptions.findExecutableFn ? { findExecutableFn: runtimeOptions.findExecutableFn } : {}),
       });
+      if (opts.toon) {
+        const cap = Math.min(MAX_TOON_OUTPUT_BYTES, opts.maxBytes || MAX_TOON_OUTPUT_BYTES) - 1;
+        return {
+          exitCode: 0,
+          isJson: false,
+          isToon: true,
+          output: formatBoundedToonOutput(toToonKbDriftPayload(result), { maxBytes: cap }),
+        };
+      }
       if (opts.json) {
         return {
           exitCode: 0,
@@ -2058,11 +2215,21 @@ async function runSupportEngine(argv = [], runtimeOptions = {}) {
     try {
       const result = await runTicketCluster({
         ...opts,
+        skipByteCap: opts.toon === true,
         env,
         crewConfigDir: runtimeOptions.crewConfigDir,
         ...(runtimeOptions.spawnFn ? { spawnFn: runtimeOptions.spawnFn } : {}),
         ...(runtimeOptions.findExecutableFn ? { findExecutableFn: runtimeOptions.findExecutableFn } : {}),
       });
+      if (opts.toon) {
+        const cap = Math.min(MAX_TOON_OUTPUT_BYTES, opts.maxBytes || MAX_TOON_OUTPUT_BYTES) - 1;
+        return {
+          exitCode: 0,
+          isJson: false,
+          isToon: true,
+          output: formatBoundedToonOutput(toToonTicketClusterPayload(result), { maxBytes: cap }),
+        };
+      }
       if (opts.json) {
         return {
           exitCode: 0,
@@ -2159,7 +2326,19 @@ async function runSupportEngine(argv = [], runtimeOptions = {}) {
         runOpts.text = await readReproStdinBounded(stdinStream, MAX_REPRO_LOG_BYTES);
         delete runOpts.log;
       }
-      const result = correlateRepro(runOpts);
+      const result = correlateRepro({
+        ...runOpts,
+        skipByteCap: opts.toon === true,
+      });
+      if (opts.toon) {
+        const cap = Math.min(MAX_TOON_OUTPUT_BYTES, opts.maxBytes || MAX_TOON_OUTPUT_BYTES) - 1;
+        return {
+          exitCode: 0,
+          isJson: false,
+          isToon: true,
+          output: formatBoundedToonOutput(toToonReproPayload(result), { maxBytes: cap }),
+        };
+      }
       if (opts.json) {
         return {
           exitCode: 0,
@@ -2190,8 +2369,18 @@ async function runSupportEngine(argv = [], runtimeOptions = {}) {
     try {
       const result = runLoopAudit({
         ...opts,
+        skipByteCap: opts.toon === true,
         env,
       });
+      if (opts.toon) {
+        const cap = Math.min(MAX_TOON_OUTPUT_BYTES, opts.maxBytes || MAX_TOON_OUTPUT_BYTES) - 1;
+        return {
+          exitCode: 0,
+          isJson: false,
+          isToon: true,
+          output: formatBoundedToonOutput(toToonLoopAuditPayload(result), { maxBytes: cap }),
+        };
+      }
       if (opts.json) {
         return {
           exitCode: 0,
@@ -2261,11 +2450,21 @@ async function runSupportEngine(argv = [], runtimeOptions = {}) {
     try {
       const result = runDoctor({
         ...opts,
+        skipByteCap: opts.toon === true,
         env,
         crewConfigDir: runtimeOptions.crewConfigDir,
         ...(runtimeOptions.spawnFn ? { spawnFn: runtimeOptions.spawnFn } : {}),
         ...(runtimeOptions.findExecutableFn ? { findExecutableFn: runtimeOptions.findExecutableFn } : {}),
       });
+      if (opts.toon) {
+        const cap = Math.min(MAX_TOON_OUTPUT_BYTES, opts.maxBytes || MAX_TOON_OUTPUT_BYTES) - 1;
+        return {
+          exitCode: 0,
+          isJson: false,
+          isToon: true,
+          output: formatBoundedToonOutput(result, { maxBytes: cap }),
+        };
+      }
       if (opts.json) {
         return {
           exitCode: 0,
@@ -2320,6 +2519,8 @@ module.exports = {
   truncateUtf8,
   assertSafeReportOutPath,
   formatBoundedJsonOutput,
+  formatBoundedToonOutput,
+  toToonLoopAuditPayload,
   runLoopAudit,
   runDoctor,
   probeCrewFoundry,

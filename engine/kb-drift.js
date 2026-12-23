@@ -43,6 +43,11 @@ const {
 const {
   isEnclaveMode,
 } = require('./datasets');
+const {
+  MAX_TOON_OUTPUT_BYTES,
+  capToonPayload,
+  resolveCliOutputFormat,
+} = require('./toon-format');
 
 const DEFAULT_REPORT_REL_PATH = path.join('.local', 'kb-drift-report.json');
 const MAX_KB_FILES = 500;
@@ -1838,6 +1843,65 @@ function runReadabilitySlopLint(kbDocs, options) {
   return runLocalReadabilitySlopLint(kbDocs);
 }
 
+function toToonKbDriftPayload(payload) {
+  const joinFiles = (files) => (Array.isArray(files) ? files.join(' ') : '');
+  return {
+    ok: Boolean(payload.ok),
+    summary: payload.summary || {},
+    driftedFlags: Array.isArray(payload.driftedFlags)
+      ? payload.driftedFlags.map((x) => ({
+          token: x.token || '',
+          files: joinFiles(x.files),
+          line: Number(x.line) || 0,
+        }))
+      : [],
+    missingErrors: Array.isArray(payload.missingErrors)
+      ? payload.missingErrors.map((x) => ({
+          token: x.token || '',
+          kind: x.kind || '',
+          files: joinFiles(x.files),
+          line: Number(x.line) || 0,
+        }))
+      : [],
+    staleLabels: Array.isArray(payload.staleLabels)
+      ? payload.staleLabels.map((x) => ({
+          token: x.token || '',
+          kind: x.kind || '',
+          files: joinFiles(x.files),
+          line: Number(x.line) || 0,
+        }))
+      : [],
+    falseCertHits: Array.isArray(payload.falseCertHits)
+      ? payload.falseCertHits.map((x) => ({
+          file: x.file || '',
+          line: Number(x.line) || 0,
+          match: x.match || '',
+          guidance: x.guidance || '',
+        }))
+      : [],
+    brokenLinks: Array.isArray(payload.brokenLinks)
+      ? payload.brokenLinks.map((x) => ({
+          file: x.file || '',
+          line: Number(x.line) || 0,
+          target: x.target || '',
+          status: x.status || '',
+          detail: x.detail || '',
+        }))
+      : [],
+    versionSkew: Array.isArray(payload.versionSkew)
+      ? payload.versionSkew.map((x) => ({
+          file: x.file || '',
+          line: Number(x.line) || 0,
+          foundVersion: x.foundVersion || '',
+          expectedVersion: x.expectedVersion || '',
+          context: x.context || '',
+        }))
+      : [],
+    fullReportPath: payload.fullReportPath || null,
+    truncated: Boolean(payload.truncated),
+  };
+}
+
 /**
  * Enforces the hard `<= 8192` UTF-8 byte ceiling on compact KB-drift JSON output.
  * Trims detail arrays evenly from the largest bucket first so no single category starves others.
@@ -2278,6 +2342,10 @@ function runKbDrift(options = {}) {
     truncated: false,
   };
 
+  if (options.skipByteCap === true) {
+    return compactPayload;
+  }
+
   return enforceKbDriftByteCap(compactPayload, maxBytes);
 }
 
@@ -2292,6 +2360,9 @@ function parseCliArgs(argv) {
     noRg: false,
     out: null,
     json: false,
+    toon: false,
+    format: undefined,
+    outputFormat: 'human',
     maxBytes: MAX_JSON_OUTPUT_BYTES,
     help: false,
   };
@@ -2310,6 +2381,13 @@ function parseCliArgs(argv) {
       opts.help = true;
     } else if (arg === '--json') {
       opts.json = true;
+    } else if (arg === '--toon') {
+      opts.toon = true;
+    } else if (arg === '--format') {
+      opts.format = requireValue(arg, i);
+      i += 1;
+    } else if (arg.startsWith('--format=')) {
+      opts.format = arg.slice('--format='.length);
     } else if (arg === '--check-links') {
       opts.checkLinks = true;
     } else if (arg === '--offline') {
@@ -2362,6 +2440,16 @@ function parseCliArgs(argv) {
     }
   }
 
+  if (!opts.help) {
+    opts.outputFormat = resolveCliOutputFormat({
+      json: opts.json,
+      toon: opts.toon,
+      format: opts.format,
+    });
+    opts.json = opts.outputFormat === 'json';
+    opts.toon = opts.outputFormat === 'toon';
+  }
+
   return opts;
 }
 
@@ -2370,17 +2458,19 @@ function formatHelpText() {
     'Usage: node engine/kb-drift.js [options]',
     '',
     'Options:',
-    '  --root <dir>        Repository root directory (default: cwd)',
-    '  --kb-paths <csv>    Comma-separated repo-relative KB paths (default: .userchamp.json kbPaths)',
-    '  --src <csv>         Comma-separated repo-relative source paths to verify against',
-    '  --check-links       Verify KB links via lychee (or local fallback when absent)',
-    '  --offline           Local-only link check when --check-links is enabled',
-    '  --enclave           Refuse all remote URL checks; enforce offline-only verification',
-    '  --no-rg             Force pure-Node bounded scanner fallback instead of rg',
-    '  --out <path>        Write full unbounded report JSON to <path> (default: .local/kb-drift-report.json)',
-    '  --max-bytes <n>     Cap compact JSON stdout at 512..8192 UTF-8 bytes (default: 8192)',
-    '  --json              Emit compact JSON (<= 8192 UTF-8 bytes)',
-    '  -h, --help          Show this help text',
+    '  --root <dir>          Repository root directory (default: cwd)',
+    '  --kb-paths <csv>      Comma-separated repo-relative KB paths (default: .userchamp.json kbPaths)',
+    '  --src <csv>           Comma-separated repo-relative source paths to verify against',
+    '  --check-links         Verify KB links via lychee (or local fallback when absent)',
+    '  --offline             Local-only link check when --check-links is enabled',
+    '  --enclave             Refuse all remote URL checks; enforce offline-only verification',
+    '  --no-rg               Force pure-Node bounded scanner fallback instead of rg',
+    '  --out <path>          Write full unbounded report JSON to <path> (default: .local/kb-drift-report.json)',
+    '  --max-bytes <n>       Cap compact stdout at 512..8192 UTF-8 bytes (default: 8192)',
+    '  --json                Emit compact JSON (<= 8192 UTF-8 bytes)',
+    '  --format <json|toon>  Emit compact JSON or encode-only TOON (<= 8192 UTF-8 bytes)',
+    '  --toon                Shorthand for --format toon',
+    '  -h, --help            Show this help text',
   ].join('\n');
 }
 
@@ -2390,7 +2480,8 @@ function main(argv = process.argv.slice(2)) {
     opts = parseCliArgs(argv);
   } catch (err) {
     const msg = String(err && err.message ? err.message : err);
-    if (argv.includes('--json')) {
+    const hasFormatFlag = argv.includes('--toon') || argv.some((a) => a === '--format' || a.startsWith('--format='));
+    if (argv.includes('--json') && !hasFormatFlag) {
       process.stdout.write(JSON.stringify({ ok: false, error: truncateUtf8(msg, 512) }) + '\n');
     } else {
       process.stderr.write(`Error: ${msg}\n`);
@@ -2405,9 +2496,18 @@ function main(argv = process.argv.slice(2)) {
 
   try {
     const result = runKbDrift(
-      opts.json ? { ...opts, maxBytes: Math.max(MIN_OUTPUT_BYTES, (opts.maxBytes || MAX_JSON_OUTPUT_BYTES) - 1) } : opts
+      opts.toon
+        ? { ...opts, skipByteCap: true }
+        : opts.json
+          ? { ...opts, maxBytes: Math.max(MIN_OUTPUT_BYTES, (opts.maxBytes || MAX_JSON_OUTPUT_BYTES) - 1) }
+          : opts
     );
-    if (opts.json) {
+    if (opts.toon) {
+      const effectiveMax = Math.min(MAX_TOON_OUTPUT_BYTES, opts.maxBytes || MAX_TOON_OUTPUT_BYTES) - 1;
+      process.stdout.write(
+        capToonPayload(toToonKbDriftPayload(result), effectiveMax, { minTabularRows: 1 }) + '\n'
+      );
+    } else if (opts.json) {
       process.stdout.write(JSON.stringify(result) + '\n');
     } else {
       const s = result.summary;
@@ -2462,6 +2562,7 @@ module.exports = {
   runLinkCheck,
   runLocalReadabilitySlopLint,
   runReadabilitySlopLint,
+  toToonKbDriftPayload,
   enforceKbDriftByteCap,
   runKbDrift,
   parseCliArgs,

@@ -70,6 +70,11 @@ const {
   queryDataset,
 } = require('./datasets');
 const {
+  MAX_TOON_OUTPUT_BYTES,
+  capToonPayload,
+  resolveCliOutputFormat,
+} = require('./toon-format');
+const {
   DEFAULT_EXCLUDED_DIRS,
   POSIX_ERROR_CODES,
   MAX_SRC_FILE_BYTES,
@@ -2234,6 +2239,110 @@ function determineReproAndRoute(scrubbed, signals, matchedFiles, errorHints, rec
   };
 }
 
+function toToonReproPayload(payload) {
+  const joinVals = (arr) => (Array.isArray(arr) ? arr.join(' ') : '');
+  const vibes = payload.vibesCorrelation || {};
+  const sig = payload.scrubbedSignals || {};
+  const matchedFiles = Array.isArray(payload.matchedFiles)
+    ? payload.matchedFiles.map((m) => ({
+        file: m.file || '',
+        confidence: m.confidence || 'low',
+        sources: joinVals(m.sources),
+        lines: joinVals(m.lines),
+        symbols: joinVals(m.symbols),
+        graphNodes: joinVals(m.graphNodes),
+      }))
+    : [];
+  const errorHints = Array.isArray(payload.errorHints)
+    ? payload.errorHints.map((h) => ({
+        code: h.code || '',
+        matchedFrom: h.matchedFrom || '',
+        family: h.family || '',
+        name: h.name || '',
+        severity: h.severity || 'P2',
+        retryable: Boolean(h.retryable),
+        crewRoute: joinVals(h.crewRoute),
+        summary: h.summary || '',
+      }))
+    : [];
+  const recentCommits = Array.isArray(payload.recentCommits)
+    ? payload.recentCommits.map((c) => ({
+        hash: c.hash || '',
+        subject: c.subject || '',
+      }))
+    : [];
+  const matchedAnnotations = Array.isArray(vibes.matchedAnnotations)
+    ? vibes.matchedAnnotations.map((a) => ({
+        id: a.id || '',
+        type: a.type || '',
+        file: a.file || '',
+        prismRiskDelta: a.prismRiskDelta ?? null,
+        verified: a.verified ?? null,
+        commitHash: a.commitHash || '',
+        action: a.action || '',
+      }))
+    : [];
+  const frames = Array.isArray(sig.frames)
+    ? sig.frames.map((f) => ({
+        kind: f.kind || '',
+        symbol: f.symbol || '',
+        file: f.file || '',
+        line: f.line ?? 0,
+        column: f.column ?? 0,
+        redactedPath: Boolean(f.redactedPath),
+      }))
+    : [];
+  const warnings = Array.isArray(payload.warnings)
+    ? payload.warnings.map((w) => ({
+        kind: (w && w.kind) || 'warning',
+        detail: (w && w.detail) || '',
+      }))
+    : [];
+
+  return {
+    ok: Boolean(payload.ok),
+    enclave: Boolean(payload.enclave),
+    reproVerified: Boolean(payload.reproVerified),
+    searchEngine: payload.searchEngine || '',
+    graphUsed: Boolean(payload.graphUsed),
+    graphSource: payload.graphSource || 'none',
+    graphPath: payload.graphPath || null,
+    graphOwner: payload.graphOwner || null,
+    matchedFiles,
+    errorHints,
+    recentCommits,
+    vibesCorrelation: {
+      present: Boolean(vibes.present),
+      readOnly: vibes.readOnly !== false,
+      annotationsCount: Number(vibes.annotationsCount) || 0,
+      verifiedCount: Number(vibes.verifiedCount) || 0,
+      incidentsCount: Number(vibes.incidentsCount) || 0,
+      latestPrismRiskDelta: vibes.latestPrismRiskDelta ?? null,
+      matchedAnnotationsCount: Number(vibes.matchedAnnotationsCount) || 0,
+      maxMatchedPrismRiskDelta: vibes.maxMatchedPrismRiskDelta ?? null,
+      elevatedRisk: Boolean(vibes.elevatedRisk),
+      matchedAnnotations,
+    },
+    recommendedRoute: payload.recommendedRoute || {},
+    scrubbedSignals: {
+      inputBytes: Number(sig.inputBytes) || 0,
+      lineCount: Number(sig.lineCount) || 0,
+      sensitiveRedacted: Boolean(sig.sensitiveRedacted),
+      regulatedDetected: Boolean(sig.regulatedDetected),
+      regulatedDomains: Array.isArray(sig.regulatedDomains) ? sig.regulatedDomains : [],
+      promptInjectionDetected: Boolean(sig.promptInjectionDetected),
+      exceptions: Array.isArray(sig.exceptions) ? sig.exceptions : [],
+      errorCodes: Array.isArray(sig.errorCodes) ? sig.errorCodes : [],
+      frameCount: Number(sig.frameCount) || 0,
+      frames,
+      symbols: Array.isArray(sig.symbols) ? sig.symbols : [],
+    },
+    ...(warnings.length > 0 ? { warnings } : {}),
+    fullReportPath: payload.fullReportPath || null,
+    truncated: Boolean(payload.truncated),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 8. Hard `<= 8192` UTF-8 Byte Cap Enforcement
 // ---------------------------------------------------------------------------
@@ -2668,6 +2777,9 @@ function correlateRepro(options = {}) {
   }
 
   compactBase.fullReportPath = fullReportPath;
+  if (options.skipByteCap === true) {
+    return compactBase;
+  }
   return enforceReproByteCap(compactBase, maxBytes);
 }
 
@@ -2720,6 +2832,9 @@ function parseCliArgs(argv) {
     noGit: false,
     out: null,
     json: false,
+    toon: false,
+    format: undefined,
+    outputFormat: 'human',
     maxBytes: MAX_JSON_OUTPUT_BYTES,
     help: false,
   };
@@ -2738,6 +2853,13 @@ function parseCliArgs(argv) {
       opts.help = true;
     } else if (arg === '--json') {
       opts.json = true;
+    } else if (arg === '--toon') {
+      opts.toon = true;
+    } else if (arg === '--format') {
+      opts.format = requireValue(arg, i);
+      i += 1;
+    } else if (arg.startsWith('--format=')) {
+      opts.format = arg.slice('--format='.length);
     } else if (arg === '--enclave') {
       opts.enclave = true;
     } else if (arg === '--no-rg') {
@@ -2799,6 +2921,20 @@ function parseCliArgs(argv) {
     }
   }
 
+  if (!opts.help) {
+    try {
+      opts.outputFormat = resolveCliOutputFormat({
+        json: opts.json,
+        toon: opts.toon,
+        format: opts.format,
+      });
+    } catch (err) {
+      throw makeReproError('REPRO_CLI_INVALID', err.message || String(err));
+    }
+    opts.json = opts.outputFormat === 'json';
+    opts.toon = opts.outputFormat === 'toon';
+  }
+
   return opts;
 }
 
@@ -2820,8 +2956,10 @@ function formatHelpText() {
     '  --no-graph            Skip read-only code-graph lookup (.crew/graph.json / legacy fallbacks)',
     '  --no-git              Skip read-only git log correlation',
     '  --out <path>          Write full scrubbed repro dossier JSON to <path>',
-    '  --max-bytes <n>       Cap compact JSON stdout at 512..8192 UTF-8 bytes (default: 8192)',
+    '  --max-bytes <n>       Cap compact stdout at 512..8192 UTF-8 bytes (default: 8192)',
     '  --json                Emit compact JSON (<= 8192 UTF-8 bytes)',
+    '  --format <json|toon>  Emit compact JSON or encode-only TOON (<= 8192 UTF-8 bytes)',
+    '  --toon                Shorthand for --format toon',
     '  -h, --help            Show this help text',
   ].join('\n');
 }
@@ -2832,7 +2970,8 @@ async function main(argv = process.argv.slice(2)) {
     opts = parseCliArgs(argv);
   } catch (err) {
     const msg = String(err && err.message ? err.message : err);
-    if (argv.includes('--json')) {
+    const hasFormatFlag = argv.includes('--toon') || argv.some((a) => a === '--format' || a.startsWith('--format='));
+    if (argv.includes('--json') && !hasFormatFlag) {
       process.stdout.write(JSON.stringify({ ok: false, error: truncateUtf8(msg, 512) }) + '\n');
     } else {
       process.stderr.write(`Error: ${msg}\n`);
@@ -2862,9 +3001,18 @@ async function main(argv = process.argv.slice(2)) {
     }
 
     const result = correlateRepro(
-      opts.json ? { ...runOpts, maxBytes: Math.max(MIN_OUTPUT_BYTES, (runOpts.maxBytes || MAX_JSON_OUTPUT_BYTES) - 1) } : runOpts
+      opts.toon
+        ? { ...runOpts, skipByteCap: true }
+        : opts.json
+          ? { ...runOpts, maxBytes: Math.max(MIN_OUTPUT_BYTES, (runOpts.maxBytes || MAX_JSON_OUTPUT_BYTES) - 1) }
+          : runOpts
     );
-    if (opts.json) {
+    if (opts.toon) {
+      const effectiveMax = Math.min(MAX_TOON_OUTPUT_BYTES, opts.maxBytes || MAX_TOON_OUTPUT_BYTES) - 1;
+      process.stdout.write(
+        capToonPayload(toToonReproPayload(result), effectiveMax, { minTabularRows: 1 }) + '\n'
+      );
+    } else if (opts.json) {
       process.stdout.write(JSON.stringify(result) + '\n');
     } else {
       const route = result.recommendedRoute || {};
@@ -2923,6 +3071,7 @@ module.exports = {
   correlateRecentCommits,
   correlateVibesAudit,
   determineReproAndRoute,
+  toToonReproPayload,
   enforceReproByteCap,
   correlateRepro,
   readStdinBounded,

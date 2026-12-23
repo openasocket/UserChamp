@@ -60,6 +60,11 @@ const {
   resolveWindowsSafeInvocation,
 } = require('../scripts/install-tools');
 const { loadDataset, isEnclaveMode } = require('./datasets');
+const {
+  MAX_TOON_OUTPUT_BYTES,
+  capToonPayload,
+  resolveCliOutputFormat,
+} = require('./toon-format');
 
 const DEFAULT_DB_REL_PATH = path.join('.local', 'support-index.sqlite');
 const DEFAULT_REPORT_REL_PATH = path.join('.local', 'ticket-clusters.json');
@@ -1996,6 +2001,65 @@ function compactInboxProposal(p, maxSummary = 200) {
   };
 }
 
+function toToonTicketClusterPayload(payload) {
+  const clusters = Array.isArray(payload.clusters)
+    ? payload.clusters.map((c) => ({
+        clusterId: c.clusterId || '',
+        clusterKey: c.clusterKey || '',
+        size: Number(c.size) || 0,
+        priority: c.priority || '',
+        churnScore: Number(c.churnScore) || 0,
+        churnSeverity: c.churnSeverity || '',
+        categoryId: c.categoryId || '',
+        primaryRoute: c.primaryRoute || '',
+        recommendedAction: c.recommendedAction || '',
+        sampleTicketIds: Array.isArray(c.sampleTicketIds) ? c.sampleTicketIds.join(' ') : '',
+        errorCodes: Array.isArray(c.errorCodes) ? c.errorCodes.join(' ') : '',
+        topKeywords: Array.isArray(c.topKeywords) ? c.topKeywords.join(' ') : '',
+        sampleSubject: c.sampleSubject || '',
+      }))
+    : [];
+  const rawProposals = payload.inbox && Array.isArray(payload.inbox.proposals) ? payload.inbox.proposals : [];
+  const proposals = rawProposals.map((p) => ({
+    clusterId: p.clusterId || '',
+    id: p.id || '',
+    kind: p.kind || '',
+    boundary: p.boundary || '',
+    clusterKey: p.clusterKey || '',
+    ticketCount: Number(p.ticketCount) || 0,
+    reproVerified: Boolean(p.reproVerified),
+    valid: Boolean(p.valid),
+    written: Boolean(p.written),
+    byteLength: Number(p.byteLength) || 0,
+    summary: p.summary || '',
+  }));
+  const warnings = Array.isArray(payload.warnings)
+    ? payload.warnings.map((w) => ({
+        kind: (w && w.kind) || 'warning',
+        detail: (w && w.detail) || '',
+      }))
+    : [];
+
+  return {
+    ok: Boolean(payload.ok),
+    summary: payload.summary || {},
+    crisisBreaker: payload.crisisBreaker || {},
+    ollama: payload.ollama || {},
+    clusters,
+    inbox: {
+      mode: (payload.inbox && payload.inbox.mode) || 'dry-run',
+      totalProposals: Number(payload.inbox && payload.inbox.totalProposals) || 0,
+      validCount: Number(payload.inbox && payload.inbox.validCount) || 0,
+      writtenCount: Number(payload.inbox && payload.inbox.writtenCount) || 0,
+      skippedCount: Number(payload.inbox && payload.inbox.skippedCount) || 0,
+      proposals,
+    },
+    ...(warnings.length > 0 ? { warnings } : {}),
+    fullReportPath: payload.fullReportPath || null,
+    truncated: Boolean(payload.truncated),
+  };
+}
+
 /**
  * Enforces the hard `<= 8192` UTF-8 byte ceiling on stdout JSON payloads.
  */
@@ -2385,6 +2449,10 @@ async function runTicketCluster(options = {}) {
     truncated: false,
   };
 
+  if (options.skipByteCap === true) {
+    return compactPayload;
+  }
+
   return enforceTicketClusterByteCap(compactPayload, maxBytes);
 }
 
@@ -2410,6 +2478,9 @@ function parseCliArgs(argv) {
     out: null,
     maxBytes: MAX_JSON_OUTPUT_BYTES,
     json: false,
+    toon: false,
+    format: undefined,
+    outputFormat: 'human',
     help: false,
   };
 
@@ -2427,6 +2498,13 @@ function parseCliArgs(argv) {
       opts.help = true;
     } else if (arg === '--json') {
       opts.json = true;
+    } else if (arg === '--toon') {
+      opts.toon = true;
+    } else if (arg === '--format') {
+      opts.format = requireValue(arg, i);
+      i += 1;
+    } else if (arg.startsWith('--format=')) {
+      opts.format = arg.slice('--format='.length);
     } else if (arg === '--no-sqlite') {
       opts.noSqlite = true;
     } else if (arg === '--ollama') {
@@ -2518,6 +2596,20 @@ function parseCliArgs(argv) {
     }
   }
 
+  if (!opts.help) {
+    try {
+      opts.outputFormat = resolveCliOutputFormat({
+        json: opts.json,
+        toon: opts.toon,
+        format: opts.format,
+      });
+    } catch (err) {
+      throw makeClusterError('CLUSTER_CLI_INVALID', err.message || String(err));
+    }
+    opts.json = opts.outputFormat === 'json';
+    opts.toon = opts.outputFormat === 'toon';
+  }
+
   return opts;
 }
 
@@ -2539,8 +2631,10 @@ function formatHelpText() {
     '  --write-inbox              Append validated, repro-verified/safe-gate proposals to .rainmaker-inbox.jsonl',
     '  --paranoid                 Apply paranoid Repro-Verified validation checks to inbox proposals',
     '  --out <path>               Write full scrubbed cluster report JSON (default: .local/ticket-clusters.json)',
-    '  --max-bytes <n>            Cap compact JSON stdout at 512..8192 UTF-8 bytes (default: 8192)',
+    '  --max-bytes <n>            Cap compact stdout at 512..8192 UTF-8 bytes (default: 8192)',
     '  --json                     Emit compact JSON (<= 8192 UTF-8 bytes)',
+    '  --format <json|toon>       Emit compact JSON or encode-only TOON (<= 8192 UTF-8 bytes)',
+    '  --toon                     Shorthand for --format toon',
     '  -h, --help                 Show this help text',
   ].join('\n');
 }
@@ -2551,7 +2645,8 @@ async function main(argv = process.argv.slice(2)) {
     opts = parseCliArgs(argv);
   } catch (err) {
     const msg = String(err && err.message ? err.message : err);
-    if (argv.includes('--json')) {
+    const hasFormatFlag = argv.includes('--toon') || argv.some((a) => a === '--format' || a.startsWith('--format='));
+    if (argv.includes('--json') && !hasFormatFlag) {
       process.stdout.write(JSON.stringify({ ok: false, errorCode: err.code || 'CLUSTER_CLI_INVALID', error: truncateUtf8(msg, 512) }) + '\n');
     } else {
       process.stderr.write(`Error: ${msg}\n`);
@@ -2576,9 +2671,18 @@ async function main(argv = process.argv.slice(2)) {
 
   try {
     const result = await runTicketCluster(
-      opts.json ? { ...opts, maxBytes: Math.max(MIN_OUTPUT_BYTES, (opts.maxBytes || MAX_JSON_OUTPUT_BYTES) - 1) } : opts
+      opts.toon
+        ? { ...opts, skipByteCap: true }
+        : opts.json
+          ? { ...opts, maxBytes: Math.max(MIN_OUTPUT_BYTES, (opts.maxBytes || MAX_JSON_OUTPUT_BYTES) - 1) }
+          : opts
     );
-    if (opts.json) {
+    if (opts.toon) {
+      const effectiveMax = Math.min(MAX_TOON_OUTPUT_BYTES, opts.maxBytes || MAX_TOON_OUTPUT_BYTES) - 1;
+      process.stdout.write(
+        capToonPayload(toToonTicketClusterPayload(result), effectiveMax, { minTabularRows: 1 }) + '\n'
+      );
+    } else if (opts.json) {
       process.stdout.write(JSON.stringify(result) + '\n');
     } else {
       const s = result.summary;
@@ -2648,6 +2752,7 @@ module.exports = {
   scoreClusterWithRubrics,
   determineInboxKind,
   buildAndMaybeWriteInboxProposals,
+  toToonTicketClusterPayload,
   enforceTicketClusterByteCap,
   runTicketCluster,
   parseCliArgs,
